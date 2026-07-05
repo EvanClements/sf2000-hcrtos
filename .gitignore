@@ -22,3 +22,9 @@ local.mk
 
 output/
 bl/
+
+# left in-tree by the non-O= main-firmware build stage (rsync + patch-apply
+# happen directly under components/*/source since buildSf.sh's second
+# `make all` doesn't pass O=)
+.applied_patches_list
+entry.ld
