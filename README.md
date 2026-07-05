@@ -1,0 +1,81 @@
+# sf2000-hcrtos
+
+A minimal, buildable source tree for the DataFrog SF2000's custom firmware
+(**AmphibiOS**), trimmed down from the full [hcrtos](https://git.maschath.de/ignatz/hcrtos)
+SDK to only the files actually needed to build the `sf2000_min` target.
+
+## What this is
+
+hcrtos is a large, multi-board vendor SDK (HC15xx/HC16xx MIPS32r1 SoCs) built
+on a Buildroot-style Kconfig/Makefile system. Most of the tree — other boards,
+other applications, alternate configs — is irrelevant to the SF2000. This repo
+contains only what's needed for `sf2000_min_bl_defconfig` +
+`sf2000_min_defconfig`.
+
+The file list wasn't guessed: it was derived by running a full clean build of
+`buildSf.sh` under `strace -f -e trace=file,process`, reconstructing per-process
+working directories (to resolve relative-path opens through Kconfig/Make's
+fork/exec chains), and keeping every file that was actually read or executed,
+cross-referenced against the upstream repo's tracked files. A rebuild of this
+trimmed tree reproduces a byte-identical `bisrv.asd`/`sf2000.bin`/`sf2000.out`/
+`hcboot.bin` to the full hcrtos checkout, provided it's built at the same
+absolute path (the firmware embeds `__FILE__`-style compile-time paths, so a
+differently-named checkout directory changes those embedded strings — same
+content, different bytes).
+
+## Changes on top of upstream
+
+- **`components/dtc/dtc.mk`**: added `-Wno-discarded-qualifiers -Wno-error` to
+  the host `dtc` build flags. Modern glibc's `memchr`/`strrchr`/`basename`
+  prototypes trigger `-Wdiscarded-qualifiers`, which dtc's Makefile promotes to
+  `-Werror`, so the host `dtc` tool fails to build on current GCC/glibc
+  without this.
+
+Everything else is unmodified upstream source.
+
+## Prerequisites
+
+- MIPS32 MTI bare-metal GCC toolchain (Codescape GNU Tools Package
+  2019.09-03-2), extracted to `/opt/mips32-mti-elf/2019.09-03-2/`.
+- Host build tools: gcc, flex, bison, gperf, make, python3 (with the `fdt`
+  package — see below), swig, dos2unix, ninja, gdb, re2c, ctags, lzip, tree,
+  pkgconf, cmake, automake, lzop, doxygen, graphviz, libssl, genromfs, lzma,
+  mtools, mtd-utils, rsync, rar.
+  - On Arch/CachyOS these come from pacman except `genromfs`, `rar`, and
+    `python-fdt`, which are AUR packages (`paru -S genromfs rar python-fdt`).
+    Note: as of this writing the `python-fdt` AUR PKGBUILD is broken (wrong
+    extracted-directory name and a stale upstream tarball checksum) — you may
+    need to build it manually with `makepkg` after patching those two lines.
+  - On Debian/Ubuntu, `install-dependencies.sh` in the upstream hcrtos repo
+    covers this via `apt`.
+- Network access (the build downloads `dtc`, `zlib`, and `opencore-amr` source
+  tarballs on first run if not already cached in `dl/`).
+
+## Building
+
+```sh
+export PATH=/opt/mips32-mti-elf/2019.09-03-2/bin:$PATH
+./buildSf.sh
+```
+
+This runs, in order:
+
+```sh
+make O=bl sf2000_min_bl_defconfig   # bootloader config
+make O=bl all                       # builds hcboot.bin
+make sf2000_min_defconfig           # main firmware config
+make all                            # builds sf2000.bin/sf2000.uImage
+gcc -o crc crc.c && ./crc output/images/sf2000.bin output/images/bisrv.asd
+cp output/images/bisrv.asd .
+```
+
+The final artifact, **`bisrv.asd`**, is the exact filename the stock SF2000
+bootloader expects on the SD card.
+
+To rebuild from scratch, remove the generated `bl/` and `output/` directories
+(both gitignored) and rerun `buildSf.sh`.
+
+## Credits
+
+Upstream SDK and AmphibiOS project by Ignatz, Osaka, and xTxNinjaZx (Kev) —
+see [git.maschath.de/ignatz/hcrtos](https://git.maschath.de/ignatz/hcrtos).
