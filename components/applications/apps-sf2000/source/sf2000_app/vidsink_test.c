@@ -161,7 +161,21 @@ void vidsink_test_run(void)
      * whatever normal boot path we're bypassing here is expected to be
      * the one turning it on. Do that explicitly instead of relying on it.
      */
-    int dis_fd = open("/dev/dis", O_WRONLY);
+    /*
+     * Round 7: DIS_NOTIFY_VBLANK failed with a deterministic ret=-1
+     * errno=1 (EPERM) even after fixing the missing ioctl argument (see
+     * below) -- so the garbage argument wasn't the actual cause of the
+     * rejection after all, just an independent bug worth fixing (it did
+     * make the visible flicker go away). Every *other* real /dev/dis
+     * caller in this tree (fbdev.c x2, fbdev_rtos.c, keystone_sw_fix.c,
+     * showlogo.c, and com_api.c's own DIS_SET_ZOOM caller) opens it
+     * O_RDWR; api_dis_show_onoff() -- the one place this test's O_WRONLY
+     * came from -- is the sole O_WRONLY outlier, and it only ever issues
+     * DIS_SET_WIN_ONOFF (a one-shot "set" call), never a blocking
+     * wait/notify. Try O_RDWR, since DIS_NOTIFY_VBLANK is conceptually a
+     * read-side wait rather than a one-shot write.
+     */
+    int dis_fd = open("/dev/dis", O_RDWR);
     if (dis_fd < 0) {
         fail("open(/dev/dis)", errno);
     }
@@ -336,12 +350,16 @@ void vidsink_test_run(void)
          *
          * Round 6 result: ret=-1 errno=1 (EPERM) every single time, but a
          * consistent ~11ms elapsed rather than an instant rejection --
-         * and this call was originally made with only two arguments
-         * (no explicit data word). Same garbage-argument bug as the
-         * VIDSINK_DISABLE_IMG_EFFECT call above; unlike that one, whatever
-         * llav_dis's handler does with this cmd's argument apparently does
-         * check it, and consistently-garbage $a2 read as EPERM. Passing
-         * an explicit 0 for round 7.
+         * and this call was originally made with only two arguments (no
+         * explicit data word), the same missing-vararg bug as the
+         * VIDSINK_DISABLE_IMG_EFFECT call above.
+         *
+         * Round 7 result: passing an explicit 0 argument made the visible
+         * flicker go away (confirms the garbage-argument bug was real and
+         * worth fixing), but EPERM persisted, identically, every time --
+         * so the argument value was never the actual cause of the
+         * rejection. See the O_RDWR fix on this function's /dev/dis open
+         * call above for round 8's actual next attempt.
          */
         struct timeval vb_before, vb_after;
         gettimeofday(&vb_before, NULL);

@@ -648,6 +648,25 @@ the next real-hardware test — the open question is whether
 pushes on it (rather than free-running on `sleep()`) is what the freeze
 was waiting on all along.
 
+## Round 7 result: garbage argument confirmed real, but wasn't the actual cause of EPERM
+
+Passing the explicit `0` argument made the visible flicker go away —
+confirms the missing-vararg bug from round 6 was real and worth fixing —
+but `DIS_NOTIFY_VBLANK` still failed with the exact same `ret=-1 errno=1`
+(EPERM) on every one of 38 calls, still at a consistent ~11ms. So the
+argument value was never what was being rejected; something else about
+the call is denied outright, deterministically.
+
+Found a likely candidate by checking every other real `/dev/dis` caller
+in the tree: `fbdev.c` (×2), `fbdev_rtos.c`, `keystone_sw_fix.c`,
+`showlogo.c`, and `com_api.c`'s own `DIS_SET_ZOOM`-adjacent caller all
+open it `O_RDWR`. The one `O_WRONLY` outlier is `api_dis_show_onoff()` —
+the very function this test's `/dev/dis` open was modeled on in round 3 —
+and that function only ever issues `DIS_SET_WIN_ONOFF`, a one-shot "set"
+call, never a blocking wait/notify. `DIS_NOTIFY_VBLANK` is conceptually
+the opposite: a read-side wait for an event. Switched the open call to
+`O_RDWR` for round 8.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
