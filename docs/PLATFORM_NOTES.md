@@ -568,6 +568,50 @@ everywhere else.
 
 Round 5 is the next real-hardware test.
 
+## Round 5 result: EOS/img_effect ruled out, ioctl status is blind to the stall
+
+Round 5 changed nothing visually — identical gradient/black/green/frozen
+sequence, confirmed by direct comparison against rounds 3/4. The log
+(57 pushes over ~114 seconds) is the more important result: every single
+push logged `ret=1 errno=0 eos_ret=0 eos=0`, and `VIDSINK_DISABLE_IMG_EFFECT`
+/ `DIS_SET_WIN_ONOFF` both logged clean `ret=0 errno=0`. Two things this
+rules out:
+
+- **`VIDSINK_DISABLE_IMG_EFFECT` wasn't the fix.** It's called, it
+  succeeds, the freeze is unchanged.
+- **`VIDSINK_CHECK_EOS` carries no signal.** It's flat `0` for all 57
+  pushes — the driver's own end-of-stream flag never flips, whether the
+  push visibly landed (the first one or two) or vanished into the stall
+  (the following 55).
+
+The bigger takeaway: **the ioctl layer cannot distinguish the push that
+worked from the pushes that didn't.** `ret`/`errno`/`eos` are bit-for-bit
+identical across all 57 calls. Whatever is actually stalling is invisible
+to every status this driver reports back to userspace — four rounds of
+content/geometry/buffer-identity/effect-toggle changes have now been
+tried and falsified without shifting this. That argues for looking one
+level up from vidsink's own accounting, rather than more vidsink ioctl
+parameters.
+
+One old open question fits that description and had never actually been
+tried: *"What's the right way to pace frame pushes — free-run as fast as
+possible, or gate on something? `DIS_NOTIFY_VBLANK` exists, suggesting
+'wait for vblank, then push' is the intended pattern."* Combined with the
+binary-recon finding that vidsink is interrupt-driven (`VE_INTR` import) —
+frame completion may not be synchronous with the ioctl call returning —
+it's plausible vidsink's internal queue/commit step only advances when
+something actually drains a vblank event, and a caller that free-runs on
+`sleep()` without ever touching `DIS_NOTIFY_VBLANK` leaves that mechanism
+completely idle after whatever initially primes it.
+
+Round 6: keep the `/dev/dis` fd open (previously closed right after the
+window-enable call) and call `DIS_NOTIFY_VBLANK` once per loop iteration,
+logging its `ret`/`errno` and measured elapsed time. The elapsed-time
+measurement matters independent of any other result: if the call returns
+instantly, it's not actually blocking on vsync and this whole theory is
+wrong fast; if it blocks for roughly one panel refresh period, that's
+real evidence frame delivery is meant to be paced by it.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is

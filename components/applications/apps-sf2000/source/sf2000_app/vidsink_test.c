@@ -38,6 +38,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <sys/time.h>
 
 #include <hcuapi/gpio.h>
 #include <hcuapi/pinpad.h>
@@ -162,10 +163,10 @@ void vidsink_test_run(void)
     winon.on = true;
     errno = 0; /* this ioctl's own errno, not whatever an earlier call left behind */
     int dis_ret = ioctl(dis_fd, DIS_SET_WIN_ONOFF, &winon);
-    close(dis_fd);
     char dis_buf[96];
     snprintf(dis_buf, sizeof(dis_buf), "DIS_SET_WIN_ONOFF(MAIN, on) ret=%d errno=%d", dis_ret, errno);
     tlog(dis_buf);
+    /* dis_fd stays open -- round 6 uses it below to pace pushes on DIS_NOTIFY_VBLANK. */
 
     /* RGB565 = 2 bytes/pixel. Per PLATFORM_NOTES.md, libviddrv_imagedec.a
      * imports mmz_memalign/mmz_free, so this -- not plain heap -- is the
@@ -299,6 +300,44 @@ void vidsink_test_run(void)
         }
 
         led_set(true); /* solid on: main loop reached, still alive */
+
+        /*
+         * Round 5 added VIDSINK_CHECK_EOS and VIDSINK_DISABLE_IMG_EFFECT --
+         * neither changed anything: ret=1/errno=0/eos=0 on all 57 pushes
+         * logged, identical gradient/black/green/frozen sequence on
+         * screen. The ioctl layer reports literally indistinguishable
+         * "success" for the push that visibly landed and the 55 after it
+         * that didn't -- whatever's actually stalling is invisible to any
+         * status this driver reports back.
+         *
+         * Round 6: pace on DIS_NOTIFY_VBLANK instead of a free-running
+         * sleep(). This was flagged as an open question from the very
+         * first binary recon (VE_INTR is a real, interrupt-driven import
+         * -- frame completion may not be synchronous with the ioctl
+         * returning) and never actually tried. If vidsink's internal
+         * queue/commit step only advances when something drains a vblank
+         * event, free-running pushes with no caller ever touching
+         * DIS_NOTIFY_VBLANK could leave that mechanism completely idle,
+         * which would explain a stall that's invisible at the vidsink
+         * ioctl layer -- the problem would be one level up, in the
+         * display timing path, not in vidsink's own accounting.
+         * Log whether this call blocks (elapsed_ms) as well as its
+         * ret/errno: an instant return means it's not actually waiting for
+         * vsync, which would rule this out fast.
+         */
+        struct timeval vb_before, vb_after;
+        gettimeofday(&vb_before, NULL);
+        errno = 0;
+        int vblank_ret = ioctl(dis_fd, DIS_NOTIFY_VBLANK);
+        int vblank_errno = errno;
+        gettimeofday(&vb_after, NULL);
+        long elapsed_ms = (vb_after.tv_sec - vb_before.tv_sec) * 1000L +
+                           (vb_after.tv_usec - vb_before.tv_usec) / 1000L;
+
+        char vb_buf[96];
+        snprintf(vb_buf, sizeof(vb_buf), "DIS_NOTIFY_VBLANK ret=%d errno=%d elapsed_ms=%ld",
+                 vblank_ret, vblank_errno, elapsed_ms);
+        tlog(vb_buf);
 
         color_idx++;
         sleep(2);
