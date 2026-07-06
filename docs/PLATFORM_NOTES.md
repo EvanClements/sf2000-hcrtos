@@ -84,6 +84,38 @@ Config confirmed **active** on the real SF2000 build
 `CONFIG_PQ_SUPPORT` (picture-quality post-processing) — simpler pipeline,
 one less thing to worry about.
 
+### `/dev/dis` in more detail — real layer count and a real vsync hook
+
+`hcuapi/dis.h` turns out to be more directly useful than "just aspect
+mode/rotate":
+
+- **`enum DIS_LAYER`**: `DIS_LAYER_MAIN`, `DIS_LAYER_AUXP`, `DIS_LAYER_GMAS`,
+  `DIS_LAYER_GMAF` — **4 hardware layers**, not 2. (`fb.h`'s
+  `HCFB_MAX_LAYER_NUM = 2` is a separate concept — likely just how many
+  `/dev/fb*` device nodes exist, each addressing one of these hardware
+  layers, not the hardware's total layer capacity.) `DIS_SET_LAYER_ORDER`
+  (`struct dis_layer_blend_order`) configures blend/z-order among them.
+  This makes "menu overlay on top of running game" look very plausible —
+  there's real layer capacity for it, more than initially assumed.
+- **`DIS_NOTIFY_VBLANK`** — a real vsync/vblank notification ioctl exists.
+  Directly relevant to the open question about `VIDSINK_DISPLAY_FRAME`'s
+  timing contract: a sensible core loop is probably "wait for
+  `DIS_NOTIFY_VBLANK`, then push the next frame," rather than pushing frames
+  as fast as possible and hoping for the best.
+- **`DIS_GET_DISPLAY_INFO`** (`struct display_info`) returns raw buffer
+  addresses (`mf_buf`, `y_buf`, `c_buf`) and sizes for a given layer, plus
+  `pic_width`/`pic_height`/`rotate_mode`/`status`. This hints at a possible
+  **alternate integration path**: querying/writing the display's active
+  buffer directly (e.g. via `mmap`) rather than going through
+  `VIDSINK_DISPLAY_FRAME` at all. Unconfirmed whether this is actually
+  usable that way or just a read-only status/debug query — worth testing
+  alongside the main `vidsink` path.
+- `DIS_SET_LCD_PARAM` (`struct dis_rgb_timing_param`) configures the same
+  RGB panel timing (h/v front/sync/back porch, clock) visible in the board
+  DTS — confirms `/dev/dis` is the "physical panel" controller, a third
+  distinct concern from `vidsink` (content) and `fb0` (per-layer
+  scale/position/color).
+
 Module registration/init sequence lives in
 `components/kernel/source/drivers/av/avinit.c` — it's a Kconfig-gated
 table (`module_driver(vidsink, vidsink_init, ...)` etc.), not something an
@@ -397,10 +429,21 @@ chunks — see the source for the full loop.)
   header suggests)? Somewhat de-risked by the `viddec`/`vidsink` separation
   above, but not eliminated — `vidsink_init`'s own module-init sequencing
   relative to `viddec`/`libmjpgdec` init is still unconfirmed.
-- Can the `fb0` (LVGL/UI) and `vidsink` (game content) layers coexist
-  on-screen simultaneously (menu overlay over running game), given
-  `HCFB_MAX_LAYER_NUM = 2`? Plausible from the header, unconfirmed in
-  practice.
+- ~~Can the `fb0` (LVGL/UI) and `vidsink` (game content) layers coexist
+  on-screen simultaneously?~~ **More confident now**: `dis.h`'s
+  `DIS_LAYER` enum exposes 4 hardware layers (`MAIN`/`AUXP`/`GMAS`/`GMAF`)
+  with an explicit blend-order ioctl (`DIS_SET_LAYER_ORDER`) — real
+  hardware capacity for this exists, beyond what `fb.h`'s
+  `HCFB_MAX_LAYER_NUM = 2` alone suggested. Still unconfirmed in practice
+  on real hardware, but no longer just "plausible from one header."
+- What's the right way to pace frame pushes — free-run as fast as
+  possible, or gate on something? `DIS_NOTIFY_VBLANK` exists
+  (`hcuapi/dis.h`), suggesting "wait for vblank, then push" is the
+  intended pattern rather than pushing unthrottled.
+- Is `DIS_GET_DISPLAY_INFO`'s exposed buffer addresses (`mf_buf`/`y_buf`/
+  `c_buf`) a viable alternate write path (e.g. via `mmap`), or purely a
+  read-only status query? Could be a simpler integration than
+  `VIDSINK_DISPLAY_FRAME` if usable, or a dead end — untested either way.
 - Where does the actual `ignatzdraconis` abandoned-RetroArch-attempt code
   live, and what did it actually try against `vidsink`? Would directly
   answer several of the above instead of re-deriving them.
