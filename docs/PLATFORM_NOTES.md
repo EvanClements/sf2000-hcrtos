@@ -501,6 +501,73 @@ buffers up front and alternates between them every push
 genuinely different physical address instead of the same one with
 different bytes behind it. Round 4 is the next real-hardware test.
 
+## Round 4 result: double-buffering falsified, freeze is unrelated to buffer identity
+
+Round 4 (double-buffering) reproduced **exactly** the round 3 sequence —
+gradient, black, solid green, frozen forever. Identical outcome with two
+alternating physical addresses instead of one static one. This falsifies
+the "driver dedupes on repeated pointer" hypothesis outright: buffer
+identity isn't the variable that matters here. Worth recording as a ruled
+out cause, not just a fix that happened to not help.
+
+Two new observations from this run, logged for later even though neither
+changes the freeze diagnosis:
+
+- **Distortion in the bottom half of the screen before the gradient
+  appears.** This happens before `vidsink_test_run()` does anything at
+  all (before `/dev/vidsink` is even opened) — almost certainly a
+  boot-time/panel-warmup artifact from an earlier stage (bootloader logo,
+  kernel init, or the panel's own power-on transient), not something this
+  diagnostic's code path can affect. Out of scope for this investigation
+  unless it recurs after the freeze itself is fixed.
+- **A more pronounced diagonal pattern while green was filling the
+  screen**, more visible than in round 3. Two competing explanations,
+  neither confirmed: (a) a real stride/pitch mismatch where the display
+  engine scans each row using a different stride than the `640`-byte
+  (`TEST_W * 2`) pitch we declare, drifting into adjacent memory —
+  plausibly *more* visible now that a second same-sized buffer sits
+  adjacent in the `mmz` pool for it to drift into; or (b) ordinary panel
+  dithering/column-inversion, which commonly shows up as diagonal or
+  checkerboard banding specifically on flat, fully-saturated colors like
+  pure green, and would be a harmless hardware characteristic rather than
+  a bug. Not chasing this yet — it's much easier to characterize once
+  frames are actually updating continuously instead of being frozen on
+  one sample.
+
+The freeze itself always lands on the same *position* in the sequence —
+color index 1 (green), never index 2 or 3 — across both single- and
+double-buffer rounds. That's consistent with the pipeline accepting
+(`ret=1 errno=0`) and fully processing exactly the first couple of pushes
+and then stalling internally, rather than anything content- or
+address-dependent. Two remaining candidates, both cheap to test and
+previously unused API surface:
+
+- `VIDSINK_ENABLE_IMG_EFFECT` / `VIDSINK_DISABLE_IMG_EFFECT` — a *global*
+  transition-effect toggle on `/dev/vidsink`, separate from the
+  per-frame `img_effect` field this test already zeroes
+  (`IMG_SHOW_NULL`). If some prior init left this switched on, vidsink
+  may be treating our pushes as steps of an animated transition
+  (fade/slide/shutter) rather than independent static frames — and a
+  transition state machine stalling after its first couple of steps would
+  look exactly like what we're seeing. Added an explicit
+  `VIDSINK_DISABLE_IMG_EFFECT` call right after opening `/dev/vidsink`,
+  before anything else.
+- `VIDSINK_CHECK_EOS` — added as a read-only diagnostic (logged every
+  push, no behavior change) to see whether the driver's own idea of
+  "end of stream" flips around the same point the panel stops updating,
+  which would confirm the stall is driver-side rather than our pushes
+  silently going nowhere.
+
+Also fixed a logging bug while in there: the `DIS_SET_WIN_ONOFF` log line
+never reset `errno` before that ioctl call (unlike the main push loop,
+which does), so the `errno=2` seen in the round-4 log was very likely
+stale from an earlier syscall, not something that ioctl actually set —
+`ret=0` (real success for that ioctl's convention) is what to trust from
+that log line. Now resets `errno = 0` immediately before the call like
+everywhere else.
+
+Round 5 is the next real-hardware test.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is

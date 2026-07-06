@@ -119,6 +119,26 @@ void vidsink_test_run(void)
     led_blink(2, 200, 200);
 
     /*
+     * Round 4 still froze on the second real frame even with double
+     * buffering (see below), which rules out "same pointer every push"
+     * as the (sole) cause. vidsink.h also exposes a global
+     * enable/disable for picture *transition effects*
+     * (VIDSINK_ENABLE_IMG_EFFECT / _DISABLE_IMG_EFFECT), separate from
+     * the per-frame img_effect field in struct vframe_info (which this
+     * test already leaves zeroed/IMG_SHOW_NULL). If some prior init left
+     * that global switched on, vidsink may be interpreting our pushes as
+     * frames of an animated transition (fade/slide/shutter) rather than
+     * independent static frames, and a transition sequence stalling after
+     * its first couple of steps would look exactly like what we saw.
+     * Explicitly disable it before pushing anything.
+     */
+    errno = 0;
+    int effect_ret = ioctl(fd, VIDSINK_DISABLE_IMG_EFFECT);
+    char effect_buf[96];
+    snprintf(effect_buf, sizeof(effect_buf), "VIDSINK_DISABLE_IMG_EFFECT ret=%d errno=%d", effect_ret, errno);
+    tlog(effect_buf);
+
+    /*
      * Round 2 (cache flush + explicit src/dst area) changed nothing on
      * screen -- same gradient, same ioctl ret=1/errno=0 every push. That
      * rules out buffer content/geometry as the problem and points further
@@ -140,6 +160,7 @@ void vidsink_test_run(void)
     winon.distype = DIS_TYPE_HD; /* matches every other in-tree caller, incl. this same panel's fbdev.c/showlogo.c -- not resolution-tied */
     winon.layer = DIS_LAYER_MAIN;
     winon.on = true;
+    errno = 0; /* this ioctl's own errno, not whatever an earlier call left behind */
     int dis_ret = ioctl(dis_fd, DIS_SET_WIN_ONOFF, &winon);
     close(dis_fd);
     char dis_buf[96];
@@ -257,9 +278,19 @@ void vidsink_test_run(void)
         errno = 0;
         int ret = ioctl(fd, VIDSINK_DISPLAY_FRAME, &vf);
 
-        char buf[128];
-        snprintf(buf, sizeof(buf), "push #%d color=%s ret=%d errno=%d",
-                 color_idx, names[color_idx % num_colors], ret, errno);
+        /*
+         * Read-only diagnostic, no behavior change: does the driver
+         * itself think it's hit end-of-stream? If this flips to nonzero
+         * right around when the panel stops updating, that's a strong
+         * hint the pipeline is stalling on the driver side rather than
+         * our pushes silently going nowhere.
+         */
+        int eos = -1;
+        int eos_ret = ioctl(fd, VIDSINK_CHECK_EOS, &eos);
+
+        char buf[160];
+        snprintf(buf, sizeof(buf), "push #%d color=%s ret=%d errno=%d eos_ret=%d eos=%d",
+                 color_idx, names[color_idx % num_colors], ret, errno, eos_ret, eos);
         tlog(buf);
 
         if (!first_push_logged) {
