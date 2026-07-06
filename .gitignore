@@ -28,3 +28,7 @@ bl/
 # `make all` doesn't pass O=)
 .applied_patches_list
 entry.ld
+
+# compiled directly in-tree by build/tools/genpersistentmem/Makefile
+# (also not O=-redirected)
+build/tools/genpersistentmem/genpersistentmem
