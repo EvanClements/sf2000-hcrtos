@@ -74,6 +74,7 @@ here.
 | `/dev/vidsink` | `hcuapi/vidsink.h` | Generic decoded-frame *sink*: `ioctl(fd, VIDSINK_DISPLAY_FRAME, &vframe_info)` pushes one frame (pixel format, w/h, up to 4 plane pointers + pitches, rotation/mirror, src/dst scale area). This is the **video content layer**, separate from the fb0 UI layer. Also: `VIDSINK_ENABLE_IMG_EFFECT`/`DISABLE_IMG_EFFECT`, `VIDSINK_CHECK_EOS`. |
 | `/dev/dis` | `hcuapi/dis.h` | Global display config: aspect mode, TV mode, rotate (`DIS_SET_ASPECT_MODE`, `DIS_SET_ZOOM`). Distinct from both of the above — controls output-stage behavior, not per-frame content. |
 | `/dev/mmz` (via `mmz_*()` calls, not necessarily a plain fd) | `hcuapi/mmz.h` | Reserved/DMA-capable memory zone allocator: `mmz_malloc`/`mmz_memalign`/`mmz_zalloc`/`mmz_free`, plus `MMZ_FLUSH_CACHE` for cache coherency. |
+| `/dev/viddec` (name `VIDDEC_DEVICE_NAME`) | `hcuapi/viddec.h` | **Not relevant to a libretro core.** This is the *compressed-bitstream* decoder: `VIDDEC_INIT` takes a `struct video_config` (codec ID, extradata, picture size — H.264/MPEG-style init). Decodes compressed video packets into raw frames, which presumably get pushed to `vidsink` internally by the closed blob. A libretro core already has raw rendered pixels, so this whole device is bypassed entirely — no compressed bitstream to decode. |
 
 Config confirmed **active** on the real SF2000 build
 (`configs/sf2000_min_defconfig`): `CONFIG_VIDEO_SUPPORT=y`,
@@ -367,13 +368,23 @@ chunks — see the source for the full loop.)
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
-  plain heap acceptable?~~ **Partially resolved**: `libviddrv_imagedec.a`
-  imports `mmz_memalign`/`mmz_free`, so `mmz` is definitely involved. But a
-  recovered debug string (`free_memory_size = 0x%lx frame_num=%ld`)
-  suggests an internal *bounded frame-buffer pool* rather than "any
-  `mmz`-allocated pointer works" — still need to determine whether the
-  caller must obtain a buffer from that pool specifically, or can supply
-  its own `mmz_memalign`-backed buffer directly to `vframe_info.pixels[]`.
+  plain heap acceptable?~~ **Partially resolved, and less concerning than
+  first thought**: `libviddrv_imagedec.a` imports `mmz_memalign`/`mmz_free`,
+  so `mmz` is definitely used *somewhere* in this library. But having read
+  `viddec.h` (the separate *compressed-bitstream decoder* interface —
+  `VIDDEC_INIT` takes a `struct video_config` with `codec_id`/`extradata`/
+  H.264-style params), the recovered `free_memory_size = 0x%lx
+  frame_num=%ld` debug string is now more plausibly `viddec`'s own
+  decoded-reference-frame pool (it lines up with the DTS's
+  `MAX_REF_FB_NUM`/`MAX_TOTAL_FB_NUM` macros, sized for H.264 reference-frame
+  buffering) rather than something `vidsink_init` itself imposes on
+  arbitrary caller frames. `viddec` and `vidsink` are cleanly separate
+  concerns — decode compressed bitstream in, display raw frame out — and a
+  libretro core bypasses `viddec` entirely (it hands over already-rendered
+  pixels, not compressed bitstream). Still not 100% certain which function
+  the string belongs to without deeper disassembly, but the balance of
+  evidence now leans toward "supply your own `mmz`-backed buffer, no pool
+  handshake needed."
 - What's the real behavior/timing contract of `VIDSINK_DISPLAY_FRAME` —
   blocking vs. non-blocking, double-buffering, vsync tie-in? Now known to
   be interrupt-driven (`VE_INTR` imported) rather than a simple synchronous
@@ -383,7 +394,9 @@ chunks — see the source for the full loop.)
   does it implicitly expect codec-selection state from the rest of
   `libviddrv_imagedec.a` (it's bundled with `decv_select_h264_decoder`/
   `jpeg_enc_*`/`mpeg2_drv_isr`, i.e. not necessarily as isolated as the
-  header suggests)?
+  header suggests)? Somewhat de-risked by the `viddec`/`vidsink` separation
+  above, but not eliminated — `vidsink_init`'s own module-init sequencing
+  relative to `viddec`/`libmjpgdec` init is still unconfirmed.
 - Can the `fb0` (LVGL/UI) and `vidsink` (game content) layers coexist
   on-screen simultaneously (menu overlay over running game), given
   `HCFB_MAX_LAYER_NUM = 2`? Plausible from the header, unconfirmed in
