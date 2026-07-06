@@ -1,0 +1,275 @@
+# Platform Notes: toward a clean custom firmware
+
+Working notes for building a custom SF2000 firmware capable of running
+libretro cores (and other "programs"), as opposed to patching the stock
+proprietary firmware (the community's existing "multicore" approach). This
+is a living document — update it as findings change or get superseded.
+
+File paths below are repo-relative. A `(full hcrtos only)` tag means the
+file belongs to a different app not included in this trimmed repo's build
+(see the main `README.md` for why) — go find it in a full upstream hcrtos
+checkout if you need to read it.
+
+## Project goal
+
+Build a leaner, from-scratch custom firmware on hcrtos (this repo), rather
+than continuing the community's "multicore" approach of patching the stock
+proprietary SF2000 firmware. Immediate focus: scope what it takes to get a
+libretro core's `video_refresh_cb`/`audio_sample_batch_cb`/input polling
+onto real hardware, driven by the existing `hcuapi` device layer.
+
+## Prior art (read before re-deriving any of this from scratch)
+
+- The SF2000 community (via `ignatzdraconis` — the same "Ignatz" credited in
+  this repo's lineage) already attempted a full RetroArch port on hcrtos.
+  Reported blockers: "the SDK was unfinished and of low quality — core
+  features like video and audio drivers were missing," frequent crashes
+  with "no useful debugging information," and builds that ran the device
+  hot. The effort was **parked**, and the team pivoted to patching the
+  stock firmware instead (this became the "multicore" project), reasoning
+  that the contractor-built stock firmware already has working audio/video
+  drivers.
+  Source: [vonmillhausen/sf2000 documentation site](https://vonmillhausen.github.io/sf2000/).
+- Our own findings below (see "The video-frame-push gap") suggest the
+  "missing drivers" complaint may not mean the drivers don't work — see
+  that section. Worth getting the actual `ignatzdraconis` GitLab
+  RetroArch-branch code/notes before repeating any of this investigation.
+- The "multicore" project (`madcock`/`adcockm`/`kobil` on GitHub) hijacks
+  the stock firmware's existing GBA emulator execution shell to run other
+  libretro cores, rather than reimplementing a frontend. It's the
+  currently-working, currently-used community approach — a fallback if the
+  clean-firmware route stalls the way the RetroArch attempt did.
+- `GB300` (`nummacway/gb300`, `tzubertowski/gb300_multicore`) is a
+  vertical-form-factor sibling device, same lineage/SDK — not a separate
+  hardware target.
+
+## POSIX / threading layer — already solved
+
+`components/pthread/source/FreeRTOS-Plus-POSIX/` is AWS's
+`Lab-Project-FreeRTOS-POSIX` (same upstream project Infineon's
+`freertos-posix` fork also derives from), **already vendored, with a
+HiChip-specific port already present**
+(`include/portable/hichip/FreeRTOS_POSIX_portable.h`), and **actively
+enabled** in the target build (`BR2_PACKAGE_PTHREAD=y` in
+`configs/sf2000_min_defconfig`).
+
+Coverage: pthread create/mutex/cond/rwlock/barrier/TLS, POSIX semaphores,
+POSIX timers, mqueue (~80% of the POSIX threading API — this is the AWS
+project's own stated ceiling, true of any fork of it). Not covered, and out
+of scope for this library specifically: sockets (separate FreeRTOS+TCP
+territory) and full POSIX signal semantics. File I/O is handled separately
+by the vendored NuttX VFS + newlib + `hcuapi`, not by this library.
+
+**Conclusion: do not import Infineon's (or any other) FreeRTOS+POSIX fork.**
+It would be strictly redundant and would lose the HiChip port already done
+here.
+
+## Video pipeline
+
+### Device nodes and their roles
+
+| Device | Header | Role |
+|---|---|---|
+| `/dev/fb0` (+ `/dev/fb1`?) | `hcuapi/fb.h` | Per-layer framebuffer: scale, position, brightness/contrast/hue/saturation, palette. `HCFB_MAX_LAYER_NUM = 2`. This is what LVGL renders through (`components/liblvgl/source/lv_drivers/display/fbdev_rtos.c`, `FBDEV_PATH "/dev/fb0"`) — the **UI overlay layer**. |
+| `/dev/vidsink` | `hcuapi/vidsink.h` | Generic decoded-frame *sink*: `ioctl(fd, VIDSINK_DISPLAY_FRAME, &vframe_info)` pushes one frame (pixel format, w/h, up to 4 plane pointers + pitches, rotation/mirror, src/dst scale area). This is the **video content layer**, separate from the fb0 UI layer. Also: `VIDSINK_ENABLE_IMG_EFFECT`/`DISABLE_IMG_EFFECT`, `VIDSINK_CHECK_EOS`. |
+| `/dev/dis` | `hcuapi/dis.h` | Global display config: aspect mode, TV mode, rotate (`DIS_SET_ASPECT_MODE`, `DIS_SET_ZOOM`). Distinct from both of the above — controls output-stage behavior, not per-frame content. |
+| `/dev/mmz` (via `mmz_*()` calls, not necessarily a plain fd) | `hcuapi/mmz.h` | Reserved/DMA-capable memory zone allocator: `mmz_malloc`/`mmz_memalign`/`mmz_zalloc`/`mmz_free`, plus `MMZ_FLUSH_CACHE` for cache coherency. |
+
+Config confirmed **active** on the real SF2000 build
+(`configs/sf2000_min_defconfig`): `CONFIG_VIDEO_SUPPORT=y`,
+`CONFIG_VIDEO_DECODER_SUPPORT=y`, `CONFIG_VIDEO_SINK_SUPPORT=y`,
+`CONFIG_AVSYNC_SUPPORT=y`. Disabled (correctly, no HDMI on this device):
+`CONFIG_VIDEO_HDMI_TX_SUPPORT`, `CONFIG_VIDEO_VINDVP_SUPPORT`. Also off:
+`CONFIG_PQ_SUPPORT` (picture-quality post-processing) — simpler pipeline,
+one less thing to worry about.
+
+Module registration/init sequence lives in
+`components/kernel/source/drivers/av/avinit.c` — it's a Kconfig-gated
+table (`module_driver(vidsink, vidsink_init, ...)` etc.), not something an
+app orchestrates manually. Device nodes just show up at boot if the config
+bit is set.
+
+### Pixel formats
+
+`hcuapi/pixfmt.h` re-exports ffmpeg's `AVPixelFormat` enum wholesale as
+`enum FFPixelFormat` (`FF_PIX_FMT_*`) — this is what `vframe_info.pixfmt`
+takes. Also defines a second, HiChip-native `hc_pixelformat_e`
+(`HC_PIX_FMT_*`) used elsewhere (display-engine/GE-level configs, not
+`vframe_info`).
+
+Relevant mappings for a libretro core's `retro_pixel_format`:
+- `RETRO_PIXEL_FORMAT_RGB565` → `FF_PIX_FMT_RGB565` (`FF_PIX_FMT_RGB565LE`
+  on this little-endian target)
+- `RETRO_PIXEL_FORMAT_XRGB8888` → `FF_PIX_FMT_0RGB32` (check endianness
+  mapping carefully — ffmpeg's `RGB32`-family macros are endian-swapped by
+  design, see `pixfmt.h`'s `FF_PIX_FMT_NE()` macro)
+- `RETRO_PIXEL_FORMAT_0RGB1555` → `FF_PIX_FMT_RGB555LE`
+
+The LCD panel itself (`ST7789V2`, per `sf2000_min.dts`) is native
+**320×240 @ 16bpp**. `fb0`'s DTS node confirms this exactly:
+`bits_per_pixel = 16; xres = 320; yres = 240;` — i.e., RGB565 is the
+"free" format requiring no conversion for on-screen output. Whether
+`vidsink`'s internal scaler/blitter (closed-source, see below) also wants
+RGB565 specifically for zero-copy, or converts server-side regardless,
+is unconfirmed — see open questions.
+
+### Memory layout (from `board/hc15xx/common/dts/sf2000_min.dts`)
+
+- `CONFIG_MEMORY_SIZE = 0x08000000` → **128 MB total RAM**.
+- One `mmz0` reserved zone exists (`HCRTOS_MMZ0_OFFSET`/`_SIZE`,
+  `blocklog = 12` i.e. 4 KB blocks), sized by macros combining AVC (H.264)
+  decode buffers (`MAX_WIDTH=2160, MAX_HEIGHT=1088`, up to
+  `MAX_TOTAL_FB_NUM=10` reference frames), motion-vector storage, and
+  (since `CONFIG_DUAL_OUTPUT_SUPPORT=1`) a VC framebuffer. Back-of-envelope
+  from the macros: **mmz0 ≈ 41–42 MB**, leaving
+  `HCRTOS_SYSMEM_SIZE = CONFIG_MEMORY_SIZE - HCRTOS_MMZ0_SIZE` ≈ **~86 MB**
+  for the general system heap (FreeRTOS + apps + ffmpeg + everything else).
+  These are DTS-macro-derived estimates, not runtime-measured — verify on
+  real hardware before relying on them for allocator sizing.
+- `fb0`'s own backing buffer is **not** mmz0-backed:
+  `buffer-source = "system"` (plain heap `malloc`, not
+  `mmz0`) — contrary to an earlier assumption in this investigation that
+  all frame-facing buffers must be mmz-allocated. `extra-buffer-size =
+  0x9CA000` (~10.2 MB) is reserved on top for fb0.
+  **Open question**: does `vidsink`'s per-frame `pixels[]` buffers (supplied
+  fresh by the caller on each `VIDSINK_DISPLAY_FRAME` call, unlike fb0's
+  driver-owned backing store) need to come from `mmz0` specifically, or is
+  plain heap memory acceptable there too? Not yet confirmed either way —
+  worth an empirical test before assuming.
+
+### The video-frame-push gap
+
+**Correction to an earlier claim in this investigation**: `apps-hcdemo`'s
+`hdmi_in/hdmi_rx.c` does **not** call `VIDSINK_DISPLAY_FRAME` — it uses a
+*hardware-level* routing bypass (`HDMI_RX_SET_VIDEO_DATA_PATH` with
+`HDMI_RX_VIDEO_TO_DE`), which feeds the display engine directly from the
+HDMI capture block without any CPU-driven frame copy. That's not usable as
+a reference for a libretro core (which needs to push CPU-resident frames
+each turn), and it was a false lead from a grep match on the file's
+*audio* code (`AUDSINK_IOCTL_XFER`), not its video code.
+
+**Searched the entire tree for real, exact `VIDSINK_DISPLAY_FRAME` callers:
+there are none.** Every application-level file that references `vidsink`
+only toggles `VIDSINK_ENABLE_IMG_EFFECT`/`DISABLE_IMG_EFFECT` (a picture
+transition effect), e.g. `components/hccast/source/common/hccast_media.c`
+`(full hcrtos only)` and `components/hc-examples/source/ffplayer_examples.c`
+`(full hcrtos only)`. The actual per-frame push, for every normal
+video-playback code path in this SDK, happens **entirely inside the
+closed-source `libffplayer.a`/`libviddrv.a`** (see below) — there is no
+open-source reference implementation of the core call pattern anywhere in
+this tree.
+
+This reframes the abandoned RetroArch attempt's "video and audio drivers
+were missing" complaint: `audsink`'s raw-PCM-push pattern *does* have a
+real, working, source-visible example
+(`hrx_snd_mix()` in `apps-hcdemo/.../hdmi_rx.c` `(full hcrtos only)` — open
+`/dev/audsink`, `AUDSINK_IOCTL_INIT`, loop `AUDSINK_IOCTL_XFER` with
+`poll(POLLOUT)` backpressure when it returns not-ready). But **no
+equivalent exists for video**. Whoever attempted RetroArch before us likely
+had to reverse-engineer `VIDSINK_DISPLAY_FRAME`'s real calling convention
+from the header alone too, with only the closed blob's behavior (crashes,
+no debug info) to learn from. This is the single riskiest unknown in the
+whole plan — budget real hardware-testing time for it, and don't assume
+the header contract is the complete story (alignment requirements, timing
+constraints, and buffer-source expectations could all be undocumented
+outside the closed blob).
+
+### Open source vs. closed source boundary
+
+The actual silicon-facing driver code is **prebuilt, closed-source vendor
+blobs** in `components/prebuilts/`:
+
+- `libviddrv.a` + per-codec decode libs (`libviddrv_h264dec.a`,
+  `_mpeg2dec`, `_mpeg4dec`, `_vc1dec`, `_vp8dec`, `_imagedec`, `_hdmirx`)
+- `libge.a` (2D graphics/blit/scale engine)
+- `libffplayer.a` (the whole `hcplayer`/`ffplayer.h` high-level player —
+  header-only in-tree: `components/prebuilts/sysroot/usr/include/ffplayer.h`)
+- Audio-side equivalents: `libauddrv.a`, `libauddsp.a`, `lib3a.a` (AEC/AGC/ANS)
+
+**Practical implication**: this is integration work against a fixed ioctl
+contract, not driver bring-up / register-level reverse engineering. Good
+news for scope; bad news in that we can't fix bugs inside the blob if we
+hit any, and we can't confirm behavior beyond what the header documents and
+what we test empirically.
+
+What *is* open source and readable: `components/kernel/source/drivers/av/avinit.c`
+(module registration/init sequencing), `components/kernel/source/drivers/video/fb.c`
+(the fb0 layer driver — kernel side), the whole `hcuapi/*.h` ioctl contract,
+and the DTS board description.
+
+## Audio pipeline
+
+### Device nodes
+
+| Device | Header | Role |
+|---|---|---|
+| `/dev/audsink` | `hcuapi/audsink.h` | Raw PCM/bitstream push, decode-agnostic. `AUDSINK_IOCTL_INIT` (buffer size, output device bitmask `AUDSINK_SND_DEVBIT_{I2SO,PCMO,SPO,DDP_SPO}`, `AVSYNC_TYPE_*` sync mode, `struct snd_pcm_params`) then `AUDSINK_IOCTL_XFER` (`struct audsink_xfer { data, frames, pitch, tstamp_ms }`) per batch. Also: `_PAUSE`/`_RESUME`/`_DRAIN`/`_FLUSH`/`_DROP`/`_SET_VOLUME`/`_DELAY` (returns `snd_pcm_uframes_t` of buffered latency). |
+| `/dev/snd*` (e.g. `/dev/sndC1spin`) | `hcuapi/snd.h` | Lower-level PCM device access (`SND_IOCTL_HW_PARAMS`, `SND_IOCTL_XFER`, EQ/twotone/LR-balance controls). `audsink` appears to be the higher-level, sync-aware wrapper most apps should use instead of talking to `/dev/snd*` directly. |
+
+Confirmed active: `CONFIG_AUDIO_I2SO_SUPPORT=y` (I2S output — matches the
+DTS's I2S + PWM-DAC audio path). `CONFIG_AUDIO_PCMO_SUPPORT` is **not**
+set.
+
+### Formats
+
+`snd.h`'s `SND_PCM_FORMAT_*` covers the usual PCM depths/signedness
+(S8/U8/S16/S24/S32, float, a-law/mu-law, ADPCM, etc.) — `SND_PCM_FORMAT_S16`
+is the obvious target for a libretro core's 16-bit stereo audio.
+`struct snd_pcm_params` also carries `period_size`/`periods`
+(dmabuf size = channels × period_size × periods) and a `start_threshold`
+(number of periods buffered before auto-starting playback) — both will need
+tuning against whatever latency a given core's audio batching produces.
+
+### Reference example — this one exists and works
+
+`hrx_snd_mix()` in `apps-hcdemo/.../hdmi_in/hdmi_rx.c` `(full hcrtos only)`
+is a complete, working, source-visible example of the exact pattern needed
+for `audio_sample_batch_cb`:
+
+```c
+// open once, init once:
+fd = open("/dev/audsink", O_RDWR);
+ioctl(fd, AUDSINK_IOCTL_INIT, &cfg);   // struct audsink_init_params
+
+// per audio batch:
+struct audsink_xfer xfer = { .data = buf, .frames = n, .tstamp_ms = pts };
+struct pollfd pfd = { .fd = fd, .events = POLLOUT | POLLWRNORM };
+do {
+    ret = ioctl(fd, AUDSINK_IOCTL_XFER, &xfer);
+    if (ret < 0) poll(&pfd, 1, 100);   // backpressure: buffer's full, wait
+} while (ret < 0);
+```
+
+(Simplified from the real code, which also chunks large transfers at
+`MAX_TRANSFER_SIZE` and advances the data pointer/timestamp between
+chunks — see the source for the full loop.)
+
+## Roadmap
+
+- **Now**: scope the video-frame-push integration (the real unknown —
+  see above). Likely needs an empirical test program: open `/dev/vidsink`,
+  push a solid-color or test-pattern `vframe_info` in `FF_PIX_FMT_RGB565LE`
+  at 320×240, see what actually happens on hardware.
+- **Later, explicitly deferred, not forgotten**: an SDL2 port. SDL2's
+  backend model (`SDL_VideoDevice`/`SDL_AudioDevice`) would need this exact
+  same `vidsink`/`audsink`/`mmz` integration underneath — whichever of
+  {direct libretro shim, SDL port} gets built first, the other becomes a
+  thinner adapter on top of the same driver-integration work. Nothing done
+  now is wasted either way.
+
+## Open questions
+
+- Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
+  plain heap acceptable? (fb0's own backing store uses plain heap per its
+  DTS `buffer-source = "system"`, but vidsink's caller-supplied per-frame
+  buffers are a different code path and may have different constraints.)
+- What's the real behavior/timing contract of `VIDSINK_DISPLAY_FRAME` —
+  blocking vs. non-blocking, double-buffering, vsync tie-in? No source
+  example exists to answer this; needs empirical testing.
+- Can the `fb0` (LVGL/UI) and `vidsink` (game content) layers coexist
+  on-screen simultaneously (menu overlay over running game), given
+  `HCFB_MAX_LAYER_NUM = 2`? Plausible from the header, unconfirmed in
+  practice.
+- Where does the actual `ignatzdraconis` abandoned-RetroArch-attempt code
+  live, and what did it actually try against `vidsink`? Would directly
+  answer several of the above instead of re-deriving them.
