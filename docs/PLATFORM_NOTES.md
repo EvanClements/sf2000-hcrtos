@@ -667,6 +667,36 @@ call, never a blocking wait/notify. `DIS_NOTIFY_VBLANK` is conceptually
 the opposite: a read-side wait for an event. Switched the open call to
 `O_RDWR` for round 8.
 
+## Round 8 result: O_RDWR made no difference either — DIS_NOTIFY_VBLANK abandoned for now
+
+Identical outcome: same gradient → black → green → frozen sequence, and
+`DIS_NOTIFY_VBLANK` still failed with the exact same `ret=-1 errno=1`
+elapsed_ms=11 on all 38 calls, bit-for-bit unchanged from round 7. Neither
+the ioctl argument (round 7) nor the fd's open mode (round 8) moved this
+at all, across two full real-hardware test cycles. Treating
+`DIS_NOTIFY_VBLANK` as a dead end for this investigation for now — either
+it's not usable from this context at all, or it needs some setup we
+haven't found and haven't got more cheap ideas left to try blindly.
+Removed it from `vidsink_test.c` (along with the `dis_fd`-stays-open
+plumbing it needed) to keep the test focused.
+
+Stepping back: rounds 2, 4, 5, and 6-8 have now ruled out buffer content,
+geometry, buffer identity, the img_effect global toggle, and vblank
+pacing — none of them budged the freeze off color index 1, and the
+vidsink ioctl status (`ret`/`errno`/`eos`) has never once varied between
+the push that visibly lands and the ones after it that don't. One thing
+has never actually been tested in any round so far: `fd` for
+`/dev/vidsink` has stayed open across every single push in the whole
+investigation. Binary recon at the very start of this effort found
+`vidsink.c`'s plugin group (`imagedec`) was originally built for
+still-image/thumbnail display — a domain where the natural usage pattern
+is "open the device, show exactly one picture, close it," repeated per
+picture, not "open once, stream N pictures through the same fd."
+
+Round 9: open and close `/dev/vidsink` fresh around each individual push
+instead of once for the whole run, testing that usage-pattern theory
+directly.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
