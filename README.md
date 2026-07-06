@@ -33,7 +33,40 @@ content, different bytes).
 
 Everything else is unmodified upstream source.
 
-## Prerequisites
+## Building in a container (recommended)
+
+The native dependency list below is a real source of friction: upstream's
+`install-dependencies.sh` is apt-based and assumes an old Ubuntu host with
+Python 2 still packaged, and building on a modern host (tried: Arch/CachyOS)
+hits breakage that doesn't exist on the OS generation this SDK actually
+targets — the host `dtc` build fails under newer glibc's const-correct
+`memchr`/`strrchr`/`basename` prototypes, and there's no clean modern
+equivalent of the `fdt` Python package on distros that dropped Python 2.
+
+`.devcontainer/` pins an Ubuntu 18.04 image (matching the toolchain's own
+`...Ubuntu-18.04.5...` naming) with all dependencies and the toolchain
+preinstalled, so `install-dependencies.sh` and the toolchain download never
+need to be run by hand, and none of the above breakage occurs in the first
+place.
+
+**VS Code**: open the repo, "Reopen in Container" when prompted (or run the
+*Dev Containers: Reopen in Container* command). The `postCreateCommand` prints
+the toolchain version once the container's ready as a sanity check.
+
+**Plain Docker**, without VS Code:
+
+```sh
+docker build -t sf2000-hcrtos-dev .devcontainer
+docker run --rm -it -v "$PWD":/workspace -w /workspace sf2000-hcrtos-dev bash
+# inside the container:
+./buildSf.sh
+```
+
+The toolchain is downloaded during `docker build`, not baked into a pushed
+image — if you build and push your own image to a registry, keep it that way
+rather than redistributing the toolchain tarball itself.
+
+## Prerequisites (native / non-container build)
 
 - MIPS32 MTI bare-metal GCC toolchain (Codescape GNU Tools Package
   2019.09-03-2), extracted to `/opt/mips32-mti-elf/2019.09-03-2/`.

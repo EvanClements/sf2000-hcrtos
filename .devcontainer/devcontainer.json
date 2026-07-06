@@ -1,0 +1,20 @@
+{
+  "name": "sf2000-hcrtos",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "workspaceFolder": "/workspace",
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=cached",
+  "remoteEnv": {
+    "PATH": "/opt/mips32-mti-elf/2019.09-03-2/bin:${containerEnv:PATH}"
+  },
+  "postCreateCommand": "mips-mti-elf-gcc --version",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "ms-vscode.cpptools",
+        "ms-vscode.makefile-tools"
+      ]
+    }
+  }
+}
