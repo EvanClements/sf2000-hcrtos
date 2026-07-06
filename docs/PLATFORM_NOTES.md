@@ -228,6 +228,59 @@ anything:
     driver-native mechanism, not just an app-level convention.
   - Cache management again present (`vPortCacheFlush`).
 
+### Binary reconnaissance, part 2: embedded source paths and debug strings
+
+`strings` on the `.a` (not just `nm`) surfaces more: even though the
+*compiled symbol names* are scrambled, the compiler's own
+`-ffunction-sections`/debug metadata still embeds the **real, original
+section/function name** (e.g. `.rodata.vidsink_init.str1.4`), and the
+build embedded full **original source file paths** as literal strings
+(likely from `__FILE__`/assert macros — the same phenomenon we exploited
+to reproduce byte-identical builds when trimming this repo). This
+reconstructs HiChip's actual internal source layout for this plugin
+group:
+
+```
+plugins/imagedec/
+├── image_dec/           (still-image decode: imagedec_bmp.c, imagedec_dedrv.c, imagedec_transcode.c)
+├── image_effect/         (imagedec_common.c, imagedec_dma.c, imagedec_show.c, imagedec_trans.c)
+├── libmjpgdec/            (motion-JPEG codec: viddec_mjpg_{dec,de,scaler,queue,surface,frm_mgr,mem,reg,parse,stream}.c)
+└── vidsink/
+    └── vidsink.c          (vidsink_init lives here)
+```
+
+`vidsink.c` sits as a **peer** to `image_dec`/`image_effect`/`libmjpgdec`
+within an "imagedec" (image decoder) plugin group — not a standalone
+module. Read literally, this whole plugin group was likely built
+originally for still-image/thumbnail display (camera/photo-frame-style
+products) and `vidsink.c` is the shared "put a decoded frame on screen"
+logic that the H.264/general video path (`decv_select_h264_decoder`,
+also in this same `.a`, see above) reuses. That's good news for a
+libretro core's purposes — a core's rendered frame is just another
+"frame producer" analogous to these — but the shared-plugin-group
+structure also means `vidsink_init` may assume some global state normally
+set up by whichever decoder subsystem happens to run first, which the
+header alone can't tell us.
+
+Debug/format strings recovered (survive symbol scrambling since string
+literals generally aren't obfuscated):
+
+- `free_memory_size = 0x%lx frame_num=%ld` — strongly suggests an
+  **internal, bounded frame-buffer pool** (tracking free size and a frame
+  count), not "any `mmz`-allocated pointer the caller hands in." This
+  lines up with the DTS's `MAX_TOTAL_FB_NUM = 10` frame-buffer budget
+  baked into the `mmz0` sizing math (see Memory layout, above). **Open
+  question sharpened, not resolved**: does the caller need to
+  request/obtain a buffer *from* this pool (via some other, not-yet-found
+  API) rather than just `mmz_memalign`-ing its own and pointing
+  `vframe_info.pixels[0]` at it?
+- `Show mode fail %d` — an ioctl/call can fail with a mode-related error
+  code; `vframe_info.mode` (`enum IMG_DIS_MODE`) is very likely what this
+  refers to.
+- `scan_type=%d v_scale=%d h_scale=%d` and `%s en:%d h::%d v:%d` — internal
+  scan-type (progressive/interlaced?) and scale-factor debug prints,
+  consistent with `vframe_info`'s `src_area`/`dst_area` scaling fields.
+
 ### Open source vs. closed source boundary
 
 The actual silicon-facing driver code is **prebuilt, closed-source vendor
@@ -314,8 +367,13 @@ chunks — see the source for the full loop.)
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
-  plain heap acceptable?~~ **Resolved (high confidence)**: `libviddrv_imagedec.a`
-  imports `mmz_memalign`/`mmz_free` — use `mmz`-allocated buffers.
+  plain heap acceptable?~~ **Partially resolved**: `libviddrv_imagedec.a`
+  imports `mmz_memalign`/`mmz_free`, so `mmz` is definitely involved. But a
+  recovered debug string (`free_memory_size = 0x%lx frame_num=%ld`)
+  suggests an internal *bounded frame-buffer pool* rather than "any
+  `mmz`-allocated pointer works" — still need to determine whether the
+  caller must obtain a buffer from that pool specifically, or can supply
+  its own `mmz_memalign`-backed buffer directly to `vframe_info.pixels[]`.
 - What's the real behavior/timing contract of `VIDSINK_DISPLAY_FRAME` —
   blocking vs. non-blocking, double-buffering, vsync tie-in? Now known to
   be interrupt-driven (`VE_INTR` imported) rather than a simple synchronous
