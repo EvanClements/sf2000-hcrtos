@@ -13,6 +13,12 @@
 #include "hcuapi/gpio.h"
 #include "hcuapi/pinpad.h"
 #include <ffplayer.h>
+#include "vidsink_test.h"
+
+/* Set to 0 to restore normal boot-video behavior. See vidsink_test.c /
+ * docs/PLATFORM_NOTES.md for what this diagnostic is and how to read its
+ * output (no UART on this unit -- see LED blink codes + SD card log). */
+#define RUN_VIDSINK_TEST 1
 
 
 static void exit_console(int signo)
@@ -167,7 +173,11 @@ void * main_sf2000(void *arg)
     api_video_init();
     api_audio_init();
     printf("%s %d\n", __FUNCTION__,__LINE__);
+#if RUN_VIDSINK_TEST
+    vidsink_test_run(); /* does not return */
+#else
     playVideo();
+#endif
     printf("After Logo!\n");
 
     //api_lvgl_init(OSD_MAX_WIDTH, OSD_MAX_HEIGHT);
