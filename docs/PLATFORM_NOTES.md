@@ -397,6 +397,51 @@ chunks — see the source for the full loop.)
   thinner adapter on top of the same driver-integration work. Nothing done
   now is wasted either way.
 
+## First real-hardware result (vidsink_test.c, round 1)
+
+Ran the diagnostic from "The video-frame-push gap" on actual SF2000
+hardware. Result: the charging LED went solid (main loop reached, at least
+one `VIDSINK_DISPLAY_FRAME` call returned), but the LCD showed a smooth,
+continuous rainbow-banded gradient rectangle instead of the intended solid
+red/green/blue/white cycling. Two findings came out of chasing this:
+
+- **`MMZ_FLUSH_CACHE` is a dead end in this build.** `hcuapi/mmz.h` declares
+  the ioctl, but `components/kernel/source/drivers/mmz/mmz.c`'s `mmz_ioctl()`
+  never implements that `case` — it falls through to the default
+  "unsupported" branch (`ret = -1`). Since this is a monolithic RTOS image
+  (app code and kernel code link into one binary, no separate address
+  space), the correct move is calling the kernel's own `cache_flush()`/
+  `cache_invalidate()` (`cpu_func.h`) directly on the `mmz`-backed buffer
+  before the ioctl — exactly the pattern `components/liblvgl/.../hcge/
+  lv_gpu_hichip.h`'s `cacheflush()` macro already uses for the GE hardware
+  block, for the identical reason (CPU writes need to be evicted from
+  D-cache before other hardware reads the same physical memory). Added to
+  `vidsink_test.c`.
+- **The zeroed `src_area`/`dst_area` assumption is now suspect.** The
+  gradient's shape — smooth interpolated color bands, not blocky/scrambled
+  leftover framebuffer content — is the textbook signature of a scaler
+  stretching a degenerate (0×0) source rectangle across the full
+  destination, rather than reading the actual 320×240 solid-color buffer.
+  `vidsink_test.c` previously left both `av_area` structs zeroed on the
+  assumption that `preview_enable = false` makes them unused; that
+  assumption is now the leading suspect. Changed the test to set both
+  explicitly to the full frame rect and re-test.
+
+The SD card log (`media/mmcblk0p2/vidsink_test.log`) settled the "did the
+ioctl even succeed" question: every single push (13 in a row, colors
+cycling correctly through red/green/blue/white) logged `ret=1 errno=0` —
+consistently non-negative with no errno set, i.e. `VIDSINK_DISPLAY_FRAME`
+is not failing outright. That rules out an outright call rejection and
+confirms the remaining problem is downstream of a "successful" call —
+exactly the two hypotheses above (cache coherency, degenerate scale
+rect). Notably, `framebuf` is allocated once outside the loop and
+overwritten in place each iteration; if the writes never reach DRAM before
+the hardware reads it, the hardware would see the same stale memory
+contents on every push regardless of which color was actually written,
+matching a gradient that doesn't visibly change between pushes despite the
+log showing the color argument cycling correctly. Round 2 (both fixes
+above applied) is the next real-hardware test.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is

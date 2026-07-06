@@ -44,6 +44,7 @@
 #include <hcuapi/vidsink.h>
 #include <hcuapi/pixfmt.h>
 #include <hcuapi/mmz.h>
+#include <cpu_func.h>
 
 #include "vidsink_test.h"
 
@@ -150,17 +151,23 @@ void vidsink_test_run(void)
         }
 
         /*
-         * NOTE: no explicit cache flush before this push. mmz.h exposes an
-         * MMZ_FLUSH_CACHE ioctl, but it needs a device fd we haven't
-         * confirmed the path for, and the plain mmz_memalign()/mmz_free()
-         * functions (unconditionally declared, not gated behind
-         * __HCRTOS__) are the ones libviddrv_imagedec.a itself imports --
-         * they're the intended direct API here, not a Linux-style
-         * ioctl-per-operation path. If the pushed colors look stale, torn,
-         * or don't match what was just written, that's diagnostic in
-         * itself: it means cache coherency needs to be handled explicitly
-         * before this call, which should get logged as a finding.
+         * Cache writeback before handing the buffer to hardware.
+         * MMZ_FLUSH_CACHE (hcuapi/mmz.h) turned out to be a dead end: the
+         * in-tree mmz driver (components/kernel/source/drivers/mmz/mmz.c)
+         * never implements that ioctl case, it falls through to the
+         * default "unsupported" branch. This is a monolithic RTOS image,
+         * not a separate kernel/userspace address space, so the same
+         * direct cpu_func.h calls the LVGL GE driver uses before handing a
+         * CPU-written buffer to its own hardware block
+         * (components/liblvgl/.../hcge/lv_gpu_hichip.h's cacheflush()
+         * macro) apply here too: flush (writeback) then invalidate.
+         * Without this, vidsink's hardware reads whatever was actually in
+         * DRAM -- not the CPU's cached writes -- which shows up on screen
+         * as stale/leftover content instead of the solid color just
+         * written.
          */
+        cache_flush((void *)framebuf, (uint32_t)frame_size);
+        cache_invalidate((void *)framebuf, (uint32_t)frame_size);
 
         struct vframe_info vf;
         memset(&vf, 0, sizeof(vf));
@@ -174,9 +181,24 @@ void vidsink_test_run(void)
         vf.mode       = IMG_DIS_FULLSCREEN;
         vf.angle      = ROTATE_TYPE_0;
         vf.mirror     = MIRROR_TYPE_NONE;
-        /* src_area/dst_area left zeroed: preview_enable is false (0), so
-         * per the header these should be unused and width/height/mode
-         * should govern the whole-screen case -- unconfirmed assumption. */
+        /*
+         * First hardware test left src_area/dst_area zeroed on the
+         * assumption that preview_enable=false makes them unused. Real
+         * result: a smoothly-interpolated rainbow gradient rather than the
+         * intended solid color, on a device with the LED (main-loop-alive)
+         * signal solid -- the classic signature of a scaler stretching a
+         * degenerate (0x0) source rectangle across the full destination.
+         * Set both explicitly to the full frame instead of relying on that
+         * assumption.
+         */
+        vf.src_area.x = 0;
+        vf.src_area.y = 0;
+        vf.src_area.w = TEST_W;
+        vf.src_area.h = TEST_H;
+        vf.dst_area.x = 0;
+        vf.dst_area.y = 0;
+        vf.dst_area.w = TEST_W;
+        vf.dst_area.h = TEST_H;
 
         errno = 0;
         int ret = ioctl(fd, VIDSINK_DISPLAY_FRAME, &vf);
