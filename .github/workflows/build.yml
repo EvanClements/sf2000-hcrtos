@@ -1,0 +1,53 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build container image
+        run: docker build -t sf2000-hcrtos-dev .devcontainer
+
+      - name: Build firmware
+        run: |
+          docker run --rm -v "$PWD":/workspace -w /workspace \
+            sf2000-hcrtos-dev bash -c './buildSf.sh'
+
+      - name: Verify bisrv.asd was produced
+        run: |
+          test -s bisrv.asd
+          ls -la bisrv.asd output/images/
+
+      - name: Upload bisrv.asd
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bisrv.asd
+          path: bisrv.asd
+          if-no-files-found: error
+
+      - name: Upload build images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-images
+          path: output/images/
+          if-no-files-found: warn
+
+      # buildSf.sh runs as root inside the container, so bl/ and output/
+      # end up root-owned in the (host-mounted) workspace -- the runner's
+      # own post-job workspace cleanup can't remove those as an
+      # unprivileged user otherwise.
+      - name: Clean up root-owned build artifacts
+        if: always()
+        run: |
+          docker run --rm -v "$PWD":/workspace -w /workspace \
+            sf2000-hcrtos-dev rm -rf bl output dl bisrv.asd

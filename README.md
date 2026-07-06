@@ -1,5 +1,7 @@
 # sf2000-hcrtos
 
+[![build](https://github.com/EvanClements/sf2000-hcrtos/actions/workflows/build.yml/badge.svg)](https://github.com/EvanClements/sf2000-hcrtos/actions/workflows/build.yml)
+
 A minimal, buildable source tree for the DataFrog SF2000's custom firmware
 (**AmphibiOS**), trimmed down from the full [hcrtos](https://git.maschath.de/ignatz/hcrtos)
 SDK to only the files actually needed to build the `sf2000_min` target.
