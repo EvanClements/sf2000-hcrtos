@@ -612,6 +612,42 @@ instantly, it's not actually blocking on vsync and this whole theory is
 wrong fast; if it blocks for roughly one panel refresh period, that's
 real evidence frame delivery is meant to be paced by it.
 
+## Round 6 result: DIS_NOTIFY_VBLANK failed every call — and why, in our own code
+
+Same gradient → black → green → frozen sequence again, so vblank pacing
+as attempted didn't fix anything — but `DIS_NOTIFY_VBLANK` itself never
+actually worked: every single call logged `ret=-1 errno=1` (EPERM), with a
+suspiciously consistent ~11ms elapsed rather than an instant rejection.
+User also noted a new symptom: the frozen green now visibly dimmed/
+flickered every couple of seconds, roughly matching the loop's per-push
+cadence — plausibly a side effect of this failing call itself rather than
+evidence of real vsync pacing.
+
+Root cause turned out to be in our own test code, not the hardware:
+`ioctl(dis_fd, DIS_NOTIFY_VBLANK)` and `ioctl(fd, VIDSINK_DISABLE_IMG_EFFECT)`
+were both called with only two arguments. `int ioctl(int, int, ...)` is a
+real variadic function (`sys/ioctl.h`), and the actual dispatch —
+`file_vioctl()` in `components/kernel/source/third_party/nuttx/fs/vfs/
+fs_ioctl.c` — unconditionally does `va_arg(ap, unsigned long)` for
+*every* ioctl, regardless of whether the request code is documented as
+taking data (`_IOW`/`_IOR`) or not (`_IO`). Calling a variadic function
+without the argument the callee reads via `va_arg` is undefined behavior;
+on MIPS o32 that reads whatever garbage happens to be sitting in `$a2` at
+the call site. `VIDSINK_DISABLE_IMG_EFFECT`'s handler apparently ignores
+that argument (it returned clean `ret=0` both times regardless), but
+`llav_dis`'s handler for `DIS_NOTIFY_VBLANK` (`components/kernel/source/
+drivers/av/avinit.c` registers it as `llav_dis_init`, closed-source —
+no `dis.c` exists in this tree) evidently does inspect it, and
+consistently-garbage `$a2` read as a permission failure. The ~11ms delay
+before returning EPERM is still unexplained (a real, useful signal to
+watch once the argument is fixed — does it change or disappear?).
+
+Fixed both call sites to pass an explicit `0` third argument. Round 7 is
+the next real-hardware test — the open question is whether
+`DIS_NOTIFY_VBLANK` actually succeeds now, and if so, whether pacing
+pushes on it (rather than free-running on `sleep()`) is what the freeze
+was waiting on all along.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is

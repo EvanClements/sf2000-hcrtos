@@ -134,7 +134,16 @@ void vidsink_test_run(void)
      * Explicitly disable it before pushing anything.
      */
     errno = 0;
-    int effect_ret = ioctl(fd, VIDSINK_DISABLE_IMG_EFFECT);
+    /*
+     * Explicit trailing 0: file_vioctl() (fs/vfs/fs_ioctl.c) unconditionally
+     * does va_arg(ap, unsigned long) for every ioctl regardless of whether
+     * the caller passed a third argument, even for a bare _IO() request
+     * code with no data. Omitting it reads a nonexistent variadic arg --
+     * undefined behavior, and on MIPS o32 that's whatever garbage is
+     * sitting in $a2. See the DIS_NOTIFY_VBLANK call below for where this
+     * garbage-argument bug actually bit us.
+     */
+    int effect_ret = ioctl(fd, VIDSINK_DISABLE_IMG_EFFECT, 0);
     char effect_buf[96];
     snprintf(effect_buf, sizeof(effect_buf), "VIDSINK_DISABLE_IMG_EFFECT ret=%d errno=%d", effect_ret, errno);
     tlog(effect_buf);
@@ -324,11 +333,20 @@ void vidsink_test_run(void)
          * Log whether this call blocks (elapsed_ms) as well as its
          * ret/errno: an instant return means it's not actually waiting for
          * vsync, which would rule this out fast.
+         *
+         * Round 6 result: ret=-1 errno=1 (EPERM) every single time, but a
+         * consistent ~11ms elapsed rather than an instant rejection --
+         * and this call was originally made with only two arguments
+         * (no explicit data word). Same garbage-argument bug as the
+         * VIDSINK_DISABLE_IMG_EFFECT call above; unlike that one, whatever
+         * llav_dis's handler does with this cmd's argument apparently does
+         * check it, and consistently-garbage $a2 read as EPERM. Passing
+         * an explicit 0 for round 7.
          */
         struct timeval vb_before, vb_after;
         gettimeofday(&vb_before, NULL);
         errno = 0;
-        int vblank_ret = ioctl(dis_fd, DIS_NOTIFY_VBLANK);
+        int vblank_ret = ioctl(dis_fd, DIS_NOTIFY_VBLANK, 0);
         int vblank_errno = errno;
         gettimeofday(&vb_after, NULL);
         long elapsed_ms = (vb_after.tv_sec - vb_before.tv_sec) * 1000L +
