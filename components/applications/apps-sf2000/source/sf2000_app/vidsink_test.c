@@ -203,19 +203,33 @@ void vidsink_test_run(void)
      * panel for the first time -- gradient, then black, then solid green
      * -- but then froze on green forever, despite the log showing the
      * color argument continuing to cycle red/green/blue/white with
-     * ret=1/errno=0 on every push. The one buffer allocated here was
-     * reused (overwritten in place) for every single push, so every call
-     * handed the driver the exact same pointer in vf.pixels[0] -- only
-     * the bytes at that address differed. Per the binary-recon notes
-     * above, vidsink.c's plugin group was originally built for
-     * still-image/thumbnail display, where "push once to a static
-     * buffer" is the normal usage pattern; it's plausible the driver
-     * treats a repeated identical pointer as "nothing new" after an
-     * initial buffer latches, and simply keeps scanning out whatever it
-     * last locked onto rather than re-reading memory contents every
-     * frame. Double-buffer instead: alternate between two distinct mmz
-     * allocations so every push hands the driver a genuinely different
-     * address.
+     * ret=1/errno=0 on every push. Round 4 double-buffered (two fixed
+     * mmz allocations, alternating addresses) with zero effect: identical
+     * freeze at color index 1. Round 9 tried open/close /dev/vidsink per
+     * push instead of one long-lived fd: also zero effect, identical
+     * freeze.
+     *
+     * The freeze is remarkably specific: it's not "shows red, then gets
+     * stuck on red" -- every round, the *first* color to actually reach
+     * the screen is green (index 1), never red (index 0), and then
+     * nothing after that ever changes again, regardless of what's pushed
+     * or how. That's consistent with exactly two hardware "display slots"
+     * ever being consumed, once each, never recycled -- which lines up
+     * with a recovered debug string from the very first binary recon:
+     * "free_memory_size = 0x%lx frame_num=%ld", suggesting an internal,
+     * bounded frame-buffer pool. If that pool is keyed off actual mmz
+     * allocation/free calls (libviddrv_imagedec.a imports both
+     * mmz_memalign *and* mmz_free) rather than off the ioctl call itself,
+     * then reusing the same fixed allocations forever (as round 4's
+     * "double buffering" did) would never look any different to it from
+     * one static buffer -- it already has both physical addresses it's
+     * ever going to get.
+     *
+     * Round 10: stop reusing fixed allocations. Free the buffer in each
+     * rotating slot and mmz_memalign a genuinely fresh one before every
+     * push, so vidsink receives an allocation it has never seen before on
+     * every single call -- closer to what a real decode-then-free-then-
+     * decode-again streaming caller would naturally do.
      */
 #define NUM_BUFS 2
     uint16_t *framebufs[NUM_BUFS];
@@ -245,23 +259,28 @@ void vidsink_test_run(void)
     int color_idx = 0;
 
     /*
-     * Round 9: rounds 2/4/5/6-8 have now ruled out buffer content,
-     * geometry, buffer identity, the img_effect global toggle, and
-     * DIS_NOTIFY_VBLANK pacing -- none of them budged the freeze at
-     * color index 1, and the vidsink ioctl status (ret/errno/eos) never
-     * varies between the push that visibly lands and the ones after it
-     * that don't. Binary recon early on found vidsink.c's plugin group
-     * (imagedec) was originally built for still-image/thumbnail
-     * display -- a domain where the natural usage pattern is "open the
-     * device, show exactly one picture, close it" per picture, not
-     * "open once, push N pictures through the same fd." That's never
-     * actually been tested: fd has stayed open across every push in
-     * every round so far. Try it -- open/close /dev/vidsink fresh around
-     * each individual push instead of once for the whole run.
+     * Round 9: open/close /dev/vidsink fresh around each individual push
+     * instead of one long-lived fd for the whole run -- zero effect,
+     * identical freeze. See the buffer-allocation comment above for
+     * round 10's actual next hypothesis (fixed vs. fresh mmz
+     * allocations). Kept the per-push open/close since it's harmless and
+     * closer to a real streaming caller's likely usage anyway.
      */
     while (1) {
+        int slot = color_idx % NUM_BUFS;
+        if (color_idx >= NUM_BUFS) {
+            /* This slot's previous allocation has already been shown at
+             * least once; free it and get a genuinely fresh one instead
+             * of overwriting the same physical buffer again (round 10 --
+             * see comment above). */
+            mmz_free(MMZ_ID, framebufs[slot]);
+            framebufs[slot] = mmz_memalign(MMZ_ID, 32, frame_size);
+            if (!framebufs[slot]) {
+                fail("mmz_memalign in loop", errno);
+            }
+        }
         uint16_t color = colors[color_idx % num_colors];
-        uint16_t *framebuf = framebufs[color_idx % NUM_BUFS];
+        uint16_t *framebuf = framebufs[slot];
         for (int i = 0; i < TEST_W * TEST_H; i++) {
             framebuf[i] = color;
         }

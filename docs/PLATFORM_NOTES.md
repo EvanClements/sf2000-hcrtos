@@ -697,6 +697,44 @@ Round 9: open and close `/dev/vidsink` fresh around each individual push
 instead of once for the whole run, testing that usage-pattern theory
 directly.
 
+## Round 9 result: open/close-per-push had no effect — the freeze is remarkably specific
+
+Identical outcome again: same gradient → black → green → frozen sequence,
+same `ret=1 errno=0 eos_ret=0 eos=0` on every push (9 logged this time).
+The one-picture-per-open-session theory is falsified — fd lifetime isn't
+the variable either.
+
+Worth stating precisely what's now been ruled out and what hasn't,
+because the freeze turns out to be more specific than "gets stuck after
+two pushes": **across every single round so far — single buffer, double
+buffer, fixed or reopened fd — the first color to actually reach the
+screen is always green (color index 1), never red (index 0)**, and
+nothing ever changes again after that. It isn't "shows the first frame,
+then gets stuck repeating it" — the first frame is always silently
+skipped, and exactly one specific later frame (always the second one
+pushed) is what latches, permanently.
+
+That pattern — exactly two "slots" worth of hardware update, ever,
+regardless of content, address, or calling convention — lines up with a
+detail recovered in the very first binary-recon pass and not revisited
+since: the debug string `free_memory_size = 0x%lx frame_num=%ld`,
+suggesting an internal, bounded frame-buffer pool. Every fix tried so far
+(rounds 2, 4, 5, 6-8, 9) has varied *how the ioctl is called* — content,
+geometry, buffer address, global flags, fd lifetime — but none of them
+have varied *how the underlying mmz allocations are managed*. Round 4's
+"double buffering" reused the same two fixed allocations for the entire
+run; if vidsink's frame pool is actually tracking distinct mmz
+allocations (it imports both `mmz_memalign` *and* `mmz_free`) rather than
+just the ioctl calls, then reusing the same two addresses forever would
+look identical to it as reusing one — it already has both physical
+addresses it will ever see.
+
+Round 10: stop reusing fixed allocations. Free each rotating slot's
+buffer and `mmz_memalign` a genuinely fresh one before every push that
+reuses that slot, so vidsink receives an allocation it has never seen
+before on every single call — closer to what a real decode-then-free
+streaming caller would actually do.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
