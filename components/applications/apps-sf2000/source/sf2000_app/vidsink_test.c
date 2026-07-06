@@ -150,9 +150,33 @@ void vidsink_test_run(void)
      * imports mmz_memalign/mmz_free, so this -- not plain heap -- is the
      * buffer source vidsink's own implementation actually uses. */
     size_t frame_size = (size_t)TEST_W * TEST_H * 2;
-    uint16_t *framebuf = mmz_memalign(MMZ_ID, 32, frame_size);
-    if (!framebuf) {
-        fail("mmz_memalign", errno);
+
+    /*
+     * Round 3 (DIS_SET_WIN_ONOFF) got real, changing content onto the
+     * panel for the first time -- gradient, then black, then solid green
+     * -- but then froze on green forever, despite the log showing the
+     * color argument continuing to cycle red/green/blue/white with
+     * ret=1/errno=0 on every push. The one buffer allocated here was
+     * reused (overwritten in place) for every single push, so every call
+     * handed the driver the exact same pointer in vf.pixels[0] -- only
+     * the bytes at that address differed. Per the binary-recon notes
+     * above, vidsink.c's plugin group was originally built for
+     * still-image/thumbnail display, where "push once to a static
+     * buffer" is the normal usage pattern; it's plausible the driver
+     * treats a repeated identical pointer as "nothing new" after an
+     * initial buffer latches, and simply keeps scanning out whatever it
+     * last locked onto rather than re-reading memory contents every
+     * frame. Double-buffer instead: alternate between two distinct mmz
+     * allocations so every push hands the driver a genuinely different
+     * address.
+     */
+#define NUM_BUFS 2
+    uint16_t *framebufs[NUM_BUFS];
+    for (int i = 0; i < NUM_BUFS; i++) {
+        framebufs[i] = mmz_memalign(MMZ_ID, 32, frame_size);
+        if (!framebufs[i]) {
+            fail("mmz_memalign", errno);
+        }
     }
     tlog("mmz_memalign OK");
     led_blink(3, 200, 200);
@@ -175,6 +199,7 @@ void vidsink_test_run(void)
 
     while (1) {
         uint16_t color = colors[color_idx % num_colors];
+        uint16_t *framebuf = framebufs[color_idx % NUM_BUFS];
         for (int i = 0; i < TEST_W * TEST_H; i++) {
             framebuf[i] = color;
         }

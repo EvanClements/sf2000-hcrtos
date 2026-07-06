@@ -472,6 +472,35 @@ Added an explicit `DIS_SET_WIN_ONOFF(DIS_TYPE_HD, DIS_LAYER_MAIN, on=true)`
 call to `vidsink_test.c`, opening `/dev/dis` right after `/dev/vidsink`,
 before the push loop starts. Round 3 is the next real-hardware test.
 
+## Round 3 result: real content finally, but it freezes on the second frame
+
+Round 3 (`DIS_SET_WIN_ONOFF`) was the first real behavior change on
+hardware: gradient, then a black frame, then a solid green frame — which
+then stuck forever. The log still showed the color argument cycling
+correctly through red/green/blue/white with `ret=1 errno=0` on every push,
+so the app-level loop kept running and kept calling
+`VIDSINK_DISPLAY_FRAME` successfully by its own contract; the panel just
+stopped updating after the second frame actually landed.
+
+The likely cause: the single `framebuf` allocated in `vidsink_test_run()`
+was reused (overwritten in place) for every push, so `vf.pixels[0]` was
+the literal same pointer on every single call — only the bytes at that
+address differed between iterations. Per the binary-recon notes above,
+`vidsink.c`'s plugin group (`imagedec`) was originally built for
+still-image/thumbnail display, where "push once to one static buffer" is
+the natural usage pattern. It's plausible the driver keys "is this a new
+frame" off the incoming pointer/struct fields rather than diffing memory
+contents, latches onto an address once, and stops re-scanning it on
+subsequent calls that look structurally identical — explaining a freeze on
+whatever content happened to be at that address when the driver last
+actually looked, regardless of what the app wrote there afterward.
+
+Fix: double-buffer. `vidsink_test.c` now allocates two separate `mmz`
+buffers up front and alternates between them every push
+(`framebufs[color_idx % NUM_BUFS]`), so every call hands the driver a
+genuinely different physical address instead of the same one with
+different bytes behind it. Round 4 is the next real-hardware test.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
