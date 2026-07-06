@@ -174,6 +174,60 @@ the header contract is the complete story (alignment requirements, timing
 constraints, and buffer-source expectations could all be undocumented
 outside the closed blob).
 
+### Binary reconnaissance: what the closed blobs' import tables reveal
+
+The closed blobs' *internal* symbol names are deliberately obfuscated
+(random strings like `ikFwofTeYyaMmZlSDDJxmXJUZdwKubUw` — presumably by
+whatever `build/tools/hcprecomp2` does as part of HiChip's own build
+pipeline before shipping the SDK). Their linkable entry points
+(`vidsink_init`, `audsink_driver_init`) stay readable, since the linker
+needs to resolve them by name. But the *imports* — external functions
+these blobs call out to — are never obfuscated, since they're resolved
+against other libraries at link time. Dumping those with
+`mips-mti-elf-nm --undefined-only <lib.a> | grep -v <scrambled-name-pattern>`
+gives real, confirmed architectural facts without needing to decompile
+anything:
+
+- `vidsink_init` actually lives in **`libviddrv_imagedec.a`**, not
+  `libviddrv.a` — it's bundled together with `decv_select_h264_decoder`,
+  `jpeg_enc_*`, and `mpeg2_drv_isr`. **Vidsink is not an isolated generic
+  frame sink** — it's part of the same library as codec-selection/JPEG
+  logic, which raises the possibility of implicit shared state or
+  decode-pipeline assumptions baked into what looks like a generic
+  "push a frame" call. Worth testing whether a bare `VIDSINK_DISPLAY_FRAME`
+  call works with zero other initialization, or whether it silently
+  expects some codec-selection state to exist first.
+- **`mmz_memalign`/`mmz_free` are real imports of the video path** —
+  confirms buffers should very likely be `mmz`-allocated, not plain heap,
+  resolving one of the open questions below.
+- **DMA and cache management are real, active concerns**: `dma_open`/
+  `dma_copy`/`dma_wait`, `hc_osal_cache_flush`/`hc_osal_cache_invalidate`,
+  `vPortCacheInvalidate` are all imported. A pushed frame likely goes
+  through a hardware DMA transfer, not a plain `memcpy`.
+- **It's interrupt-driven** (`VE_INTR` imported) — frame processing may
+  complete asynchronously relative to the ioctl call returning, not
+  necessarily synchronously-blocking.
+- `vidsink_init` also calls into `/dev/dis` directly (`hc_dis_ioctl`,
+  `hc_dis_win_mode`) — confirms the `vidsink` → `dis` coupling assumed in
+  the device table above.
+- On the audio side (`libauddrv.a`, `audsink_driver_init`):
+  - **A resampler is built in** (`resample_process`/`resample_flush`) —
+    good news, since a libretro core's native audio rate (e.g. ~32 kHz for
+    SNES) won't usually match the hardware's fixed output rate exactly,
+    and we won't need to resample ourselves before handing off to
+    `audsink`.
+  - **Per-format sample conversion routines exist for every PCM depth**
+    (`audsink_copy_s16`/`_s24`/`_s32`/`_u8`/etc.) — the driver really does
+    handle format conversion internally, not just per the header's stated
+    intent.
+  - The registration API (`snd_soc_register_card`/`_dai`/`_platform`) is
+    modeled directly on **Linux ALSA SoC (ASoC)** naming conventions —
+    useful if anyone on the project has Linux sound-driver background.
+  - `poll_setup`/`poll_wait`/`__pollwait` confirm `poll()` backpressure
+    (as used in the `hrx_snd_mix()` reference example) is a real,
+    driver-native mechanism, not just an app-level convention.
+  - Cache management again present (`vPortCacheFlush`).
+
 ### Open source vs. closed source boundary
 
 The actual silicon-facing driver code is **prebuilt, closed-source vendor
@@ -259,13 +313,19 @@ chunks — see the source for the full loop.)
 
 ## Open questions
 
-- Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
-  plain heap acceptable? (fb0's own backing store uses plain heap per its
-  DTS `buffer-source = "system"`, but vidsink's caller-supplied per-frame
-  buffers are a different code path and may have different constraints.)
+- ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
+  plain heap acceptable?~~ **Resolved (high confidence)**: `libviddrv_imagedec.a`
+  imports `mmz_memalign`/`mmz_free` — use `mmz`-allocated buffers.
 - What's the real behavior/timing contract of `VIDSINK_DISPLAY_FRAME` —
-  blocking vs. non-blocking, double-buffering, vsync tie-in? No source
-  example exists to answer this; needs empirical testing.
+  blocking vs. non-blocking, double-buffering, vsync tie-in? Now known to
+  be interrupt-driven (`VE_INTR` imported) rather than a simple synchronous
+  memcpy, but the exact call/return semantics still need empirical testing
+  — no source example exists to answer this from reading alone.
+- Does a bare `VIDSINK_DISPLAY_FRAME` call work with no other setup, or
+  does it implicitly expect codec-selection state from the rest of
+  `libviddrv_imagedec.a` (it's bundled with `decv_select_h264_decoder`/
+  `jpeg_enc_*`/`mpeg2_drv_isr`, i.e. not necessarily as isolated as the
+  header suggests)?
 - Can the `fb0` (LVGL/UI) and `vidsink` (game content) layers coexist
   on-screen simultaneously (menu overlay over running game), given
   `HCFB_MAX_LAYER_NUM = 2`? Plausible from the header, unconfirmed in
