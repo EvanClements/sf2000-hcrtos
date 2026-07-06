@@ -735,6 +735,56 @@ reuses that slot, so vidsink receives an allocation it has never seen
 before on every single call — closer to what a real decode-then-free
 streaming caller would actually do.
 
+## Round 10 result: fresh allocations ruled out too — but the speaker made a new noise
+
+Zero visual change again (5 pushes logged, same flat
+`ret=1 errno=0 eos_ret=0 eos=0`). The internal-pool-keyed-on-mmz-
+allocations theory is falsified. Reverted the free/realloc churn: besides
+not helping, freeing memory an asynchronous engine may still be scanning
+is a use-after-free hazard.
+
+The genuinely new data point came from the user's ears, not the log:
+**once frozen, a high-pitched noise came from the speaker every couple of
+seconds** — i.e. at the push cadence. Round 10 was the first round with
+per-push `mmz_free`/`mmz_memalign` churn, and also the first with this
+symptom. Most plausible reading: each push triggers real DMA/display-
+engine activity whose switching noise couples electrically into the audio
+amp — meaning **the hardware is doing real per-push work**; frames are
+being ingested and processed, then discarded or held before reaching the
+panel. The stall is at the display-commit stage, not frame ingestion.
+
+## Round 11: the one vframe_info field we never set — img_effect.mode
+
+Stepping through `struct vframe_info` field by field looking for anything
+still passed as memset-zero on every push, one stands out:
+`img_effect.mode`. Zero is `IMG_SHOW_NULL` — a **distinct** enum value
+from `IMG_SHOW_NORMAL` (1), which is the one actually documented as "No
+display style". Three findings converge on this being wrong:
+
+- `api_logo_show()` (`com_api.c`) — the only working in-tree caller of
+  this display path — sets `img_effect.mode = IMG_SHOW_NORMAL`
+  explicitly rather than leaving it zeroed.
+- `Show mode fail %d` was among the debug strings recovered from the
+  closed blob in the original binary recon — the show-mode value has a
+  real failure path inside the driver.
+- The recovered imagedec source layout has a dedicated show stage
+  (`image_effect/imagedec_show.c`) — a null/unhandled mode stalling that
+  stage after the initial frames would look exactly like every round's
+  symptom, while leaving every ioctl returning success.
+
+Also considered and parked for now: the avsync angle
+(`CONFIG_AVSYNC_SUPPORT=y`; `hcuapi/avsync.h` exposes
+`AVSYNC_TYPE_FREERUN` and direct kernel-side `avsync_*()` functions
+callable from app code in this monolithic build — a sync-gated sink
+showing its first frame(s) then holding everything against a
+never-advancing STC clock would also match the symptom). But
+`vframe_info` carries no PTS field for sync to act on, and `sync_mode`
+lives in `viddec`'s `struct video_config`, which this path bypasses — so
+the img_effect theory is both better-grounded and cheaper to test first.
+
+Round 11: set `vf.img_effect.mode = IMG_SHOW_NORMAL` (everything else
+unchanged; round 10's churn reverted back to two fixed buffers).
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is

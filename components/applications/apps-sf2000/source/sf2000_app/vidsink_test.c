@@ -225,11 +225,17 @@ void vidsink_test_run(void)
      * one static buffer -- it already has both physical addresses it's
      * ever going to get.
      *
-     * Round 10: stop reusing fixed allocations. Free the buffer in each
-     * rotating slot and mmz_memalign a genuinely fresh one before every
-     * push, so vidsink receives an allocation it has never seen before on
-     * every single call -- closer to what a real decode-then-free-then-
-     * decode-again streaming caller would naturally do.
+     * Round 10 tried freeing + freshly reallocating each slot's buffer on
+     * every push, so vidsink would see a never-before-seen allocation per
+     * call: zero effect, identical freeze -- the internal-pool-keyed-on-
+     * mmz-allocations theory is falsified too. Reverted (back to two
+     * fixed buffers): besides not helping, freeing memory that an
+     * asynchronous engine may still be scanning is a use-after-free
+     * hazard, and round 10 was also the first round where the user
+     * reported audible noise from the speaker at the push cadence --
+     * possibly DMA/engine activity electrically coupling into the audio
+     * amp, i.e. real per-push hardware work reading memory we were
+     * churning.
      */
 #define NUM_BUFS 2
     uint16_t *framebufs[NUM_BUFS];
@@ -261,26 +267,15 @@ void vidsink_test_run(void)
     /*
      * Round 9: open/close /dev/vidsink fresh around each individual push
      * instead of one long-lived fd for the whole run -- zero effect,
-     * identical freeze. See the buffer-allocation comment above for
-     * round 10's actual next hypothesis (fixed vs. fresh mmz
-     * allocations). Kept the per-push open/close since it's harmless and
-     * closer to a real streaming caller's likely usage anyway.
+     * identical freeze. Kept the per-push open/close since it's harmless
+     * and closer to a real streaming caller's likely usage anyway.
+     * Round 10 (fresh mmz allocation per push): zero effect, reverted --
+     * see the buffer-allocation comment above. Round 11's change is in
+     * the vframe_info setup below: img_effect.mode = IMG_SHOW_NORMAL.
      */
     while (1) {
-        int slot = color_idx % NUM_BUFS;
-        if (color_idx >= NUM_BUFS) {
-            /* This slot's previous allocation has already been shown at
-             * least once; free it and get a genuinely fresh one instead
-             * of overwriting the same physical buffer again (round 10 --
-             * see comment above). */
-            mmz_free(MMZ_ID, framebufs[slot]);
-            framebufs[slot] = mmz_memalign(MMZ_ID, 32, frame_size);
-            if (!framebufs[slot]) {
-                fail("mmz_memalign in loop", errno);
-            }
-        }
         uint16_t color = colors[color_idx % num_colors];
-        uint16_t *framebuf = framebufs[slot];
+        uint16_t *framebuf = framebufs[color_idx % NUM_BUFS];
         for (int i = 0; i < TEST_W * TEST_H; i++) {
             framebuf[i] = color;
         }
@@ -321,6 +316,25 @@ void vidsink_test_run(void)
         vf.mode       = IMG_DIS_FULLSCREEN;
         vf.angle      = ROTATE_TYPE_0;
         vf.mirror     = MIRROR_TYPE_NONE;
+        /*
+         * Round 11: this field had been left memset-zeroed on every push
+         * of every round -- and zero is IMG_SHOW_NULL, a *distinct* enum
+         * value from IMG_SHOW_NORMAL (1), which is the one actually
+         * documented as "No display style". Three converging reasons to
+         * suspect NULL here is wrong:
+         *   - the only working in-tree caller of this display path,
+         *     api_logo_show() (com_api.c), sets IMG_SHOW_NORMAL
+         *     explicitly rather than leaving 0;
+         *   - "Show mode fail %d" was among the debug strings recovered
+         *     from the closed blob (see PLATFORM_NOTES.md binary recon)
+         *     -- the show-mode value has a real failure path inside the
+         *     driver;
+         *   - the imagedec plugin group has a dedicated "show" stage
+         *     (imagedec_show.c in the recovered source layout), and an
+         *     unhandled/null mode there stalling after the initial
+         *     frames would look exactly like what every round has seen.
+         */
+        vf.img_effect.mode = IMG_SHOW_NORMAL;
         /*
          * First hardware test left src_area/dst_area zeroed on the
          * assumption that preview_enable=false makes them unused. Real
