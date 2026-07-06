@@ -442,6 +442,36 @@ matching a gradient that doesn't visibly change between pushes despite the
 log showing the color argument cycling correctly. Round 2 (both fixes
 above applied) is the next real-hardware test.
 
+## Round 2 result: same gradient, same ret=1/errno=0 — wrong layer, not wrong data
+
+Round 2 (cache flush + explicit `src_area`/`dst_area`) changed **nothing**:
+identical gradient, identical `ret=1 errno=0` on every push. Two
+independent, well-motivated content/geometry fixes having zero visible
+effect is itself the important data point — it means the bug isn't in the
+pushed buffer at all, it's further upstream: `vidsink_init` (per the
+binary-recon notes above) calls into `/dev/dis` itself, but nothing
+guarantees the specific hardware window/layer it targets is actually
+switched on for display.
+
+Found a real, working, source-visible example of exactly that switch:
+`api_dis_show_onoff()` in `components/applications/apps-sf2000/source/
+sf2000_app/com_api.c` opens `/dev/dis` and issues `DIS_SET_WIN_ONOFF`
+(`struct dis_win_onoff { distype, layer, on }`) for `distype=DIS_TYPE_HD,
+layer=DIS_LAYER_MAIN`. Searched every caller of it: only ever invoked with
+`on=false`, during standby-entry (`api_system_standby()`) — never
+explicitly turned on anywhere in app code. That means the normal boot path
+(LVGL/`fb0` init, or logo playback) is expected to be what turns it on,
+and `vidsink_test_run()` skips all of that by design (it runs in place of
+`playVideo()`, before `api_lvgl_init()`). `DIS_TYPE_HD` is used uniformly
+by every other in-tree caller regardless of actual panel resolution
+(`fbdev.c`, `fbdev_rtos.c`, `showlogo.c`, `keystone_sw_fix.c` all use it
+for this same 320×240 panel) — it's a logical output-path selector, not
+tied to physical resolution.
+
+Added an explicit `DIS_SET_WIN_ONOFF(DIS_TYPE_HD, DIS_LAYER_MAIN, on=true)`
+call to `vidsink_test.c`, opening `/dev/dis` right after `/dev/vidsink`,
+before the push loop starts. Round 3 is the next real-hardware test.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is

@@ -44,6 +44,7 @@
 #include <hcuapi/vidsink.h>
 #include <hcuapi/pixfmt.h>
 #include <hcuapi/mmz.h>
+#include <hcuapi/dis.h>
 #include <cpu_func.h>
 
 #include "vidsink_test.h"
@@ -116,6 +117,34 @@ void vidsink_test_run(void)
     }
     tlog("open(/dev/vidsink) OK");
     led_blink(2, 200, 200);
+
+    /*
+     * Round 2 (cache flush + explicit src/dst area) changed nothing on
+     * screen -- same gradient, same ioctl ret=1/errno=0 every push. That
+     * rules out buffer content/geometry as the problem and points further
+     * upstream: vidsink may be pushing valid frames into a hardware
+     * window/layer that's simply switched off, so nothing it does ever
+     * reaches the panel. components/applications/apps-sf2000/.../com_api.c
+     * has a real, working, source-visible example of the on/off switch
+     * for this (api_dis_show_onoff()) -- called with false during
+     * standby-entry, never with true anywhere in app code, meaning
+     * whatever normal boot path we're bypassing here is expected to be
+     * the one turning it on. Do that explicitly instead of relying on it.
+     */
+    int dis_fd = open("/dev/dis", O_WRONLY);
+    if (dis_fd < 0) {
+        fail("open(/dev/dis)", errno);
+    }
+    struct dis_win_onoff winon;
+    memset(&winon, 0, sizeof(winon));
+    winon.distype = DIS_TYPE_HD; /* matches every other in-tree caller, incl. this same panel's fbdev.c/showlogo.c -- not resolution-tied */
+    winon.layer = DIS_LAYER_MAIN;
+    winon.on = true;
+    int dis_ret = ioctl(dis_fd, DIS_SET_WIN_ONOFF, &winon);
+    close(dis_fd);
+    char dis_buf[96];
+    snprintf(dis_buf, sizeof(dis_buf), "DIS_SET_WIN_ONOFF(MAIN, on) ret=%d errno=%d", dis_ret, errno);
+    tlog(dis_buf);
 
     /* RGB565 = 2 bytes/pixel. Per PLATFORM_NOTES.md, libviddrv_imagedec.a
      * imports mmz_memalign/mmz_free, so this -- not plain heap -- is the
