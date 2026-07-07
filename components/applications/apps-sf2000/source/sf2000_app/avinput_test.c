@@ -159,6 +159,21 @@ void avinput_test_run(void)
     snprintf(buf, sizeof(buf), "AUDSINK_IOCTL_SET_VOLUME(80) ret=%d errno=%d", vret, errno);
     tlog(buf);
 
+    /*
+     * The SF2000 has a single speaker. Keep pushing stereo frames (a
+     * libretro core's native output -- the shim never touches sample
+     * data) and let the driver downmix: DUPLICATE_MONO puts (L+R)/2 on
+     * both output channels, so whichever channel the speaker is
+     * physically wired to gets the full mix. Without this, audio panned
+     * to the un-wired channel would simply vanish. Inert for this
+     * test's tone (L==R), but it exercises the exact path the shim will
+     * rely on. Logged, non-fatal.
+     */
+    errno = 0;
+    int dupret = ioctl(afd, AUDSINK_IOCTL_SETDUPLICATE, AUDSINK_PCM_DUPLICATE_MONO);
+    snprintf(buf, sizeof(buf), "AUDSINK_IOCTL_SETDUPLICATE(MONO) ret=%d errno=%d", dupret, errno);
+    tlog(buf);
+
     led_blink(2, 200, 200);
 
     /* ---- input leg: evdev open ---- */
