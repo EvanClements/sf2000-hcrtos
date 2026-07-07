@@ -840,6 +840,63 @@ Round 12 is designed to A/B within a single hardware run:
 These are direct kernel-function calls, legal from app code in this
 monolithic image — same precedent as `cache_flush()`.
 
+## Round 12 result: avsync falsified — but the STC log exposed a hidden 2s block per push
+
+Same freeze on screen, but the log finally carried real signal:
+
+- **Both STCs were free-running from boot** (`10330 → 14350 → 18350 → …`
+  with no audio playing). "Frames held against a stopped clock" is
+  falsified at part 1.
+- **The `avsync_set_stc_ms` intervention demonstrably worked**: at push
+  #5, `stc0` read `11999` (the `8000` we set plus normal advance) while
+  `stc1` continued unperturbed — and nothing changed on screen. Falsified
+  at part 2 as well. The set-intervention is removed again (it was inert
+  without a decoder session, but might not be alongside round 13's viddec
+  init, where `sync_mode` becomes meaningful); the per-push STC reads
+  stay.
+- **The hidden gem: the STC deltas between consecutive pushes are
+  ~4000ms, but the loop only sleeps 2000ms.** Roughly two full seconds
+  per iteration are unaccounted for — the pixel fill, cache flush, and
+  SD fsync can't cost that. Almost certainly `VIDSINK_DISPLAY_FRAME`
+  itself blocks ~2s per call: a driver waiting on an internal resource
+  (a free display slot?) and giving up on a timeout. That also recasts
+  `ret=1`, which we've been reading as success since round 1: **we have
+  never once seen `ret=0`.** `1` may well mean "timed out / dropped".
+
+## Round 13: initialize viddec first — nothing in the vendor stack pushes frames without it
+
+The blob recon pass for round 12 also settled an architectural question:
+`HC_AVCODEC_ID_RAWVIDEO` exists in `codec_id.h`, but **no blob implements
+a rawvideo decoder** (`decv_select_h264_decoder` is the only
+decoder-selection export). More importantly: every vendor code path that
+displays anything — video *and* still images (the MJPEG decoder lives in
+the same `libviddrv_imagedec.a` as vidsink) — goes through `/dev/viddec`
+first. **Nothing in the entire stack ever calls `VIDSINK_DISPLAY_FRAME`
+without a decoder session initialized.** And `viddec` has the lifecycle
+ioctls vidsink conspicuously lacks: `VIDDEC_START`/`VIDDEC_PAUSE`.
+
+Hypothesis: the display-side frame pump — whatever pops the next frame
+off the display queue on vsync and frees the slot — is enabled by
+`VIDDEC_INIT` + `VIDDEC_START`, not by anything vidsink does on its own.
+Without it, exactly two DE buffers fill through the immediate-show path,
+and every subsequent push waits ~2s inside the ioctl for a slot that
+never frees, times out, and reports `1`. One story that fits all twelve
+rounds, the 2s block, the per-push DMA noise, and the perpetual absence
+of `ret=0`.
+
+Round 13 changes:
+- Open `/dev/viddec`, `VIDDEC_INIT` with a minimal `struct video_config`
+  (`codec_id = HC_AVCODEC_ID_MJPEG` — bundled in the same library as
+  vidsink; 320×240; `sync_mode = AVSYNC_TYPE_FREERUN`), then
+  `VIDDEC_START`, before the push loop. No data is ever fed to the
+  decoder — the question is purely whether its init wires up the frame
+  pump. The fd stays open for the whole run.
+- Time each `VIDSINK_DISPLAY_FRAME` call (`push_ms` in the log) to
+  directly confirm or refute the inferred 2s block.
+- `frame_rate`/`quick_mode` left zeroed: their units/semantics are
+  unverifiable with ffplayer closed-source, and inventing values would
+  confound the experiment.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is

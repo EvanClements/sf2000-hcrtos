@@ -39,6 +39,8 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 
+#include <sys/time.h>
+
 #include <hcuapi/gpio.h>
 #include <hcuapi/pinpad.h>
 #include <hcuapi/vidsink.h>
@@ -46,6 +48,8 @@
 #include <hcuapi/mmz.h>
 #include <hcuapi/dis.h>
 #include <hcuapi/avsync.h>
+#include <hcuapi/viddec.h>
+#include <hcuapi/codec_id.h>
 #include <cpu_func.h>
 
 #include "vidsink_test.h"
@@ -194,6 +198,65 @@ void vidsink_test_run(void)
     tlog(dis_buf);
     close(dis_fd);
 
+    /*
+     * Round 13: initialize and start a viddec decoder session before
+     * pushing anything, without ever feeding it data. Rationale:
+     *   - Round 12's STC log revealed each loop iteration takes ~4s
+     *     against a sleep(2) -- roughly 2 unaccounted seconds per push,
+     *     almost certainly VIDSINK_DISPLAY_FRAME itself blocking. A
+     *     driver waiting ~2s for an internal resource then giving up
+     *     also recasts its ret=1: we've never once seen ret=0, and 1
+     *     may well mean "timed out/dropped", not success.
+     *   - Every vendor code path that displays anything -- video AND
+     *     still images (the MJPEG decoder lives in the same
+     *     libviddrv_imagedec.a as vidsink) -- goes through /dev/viddec
+     *     first. Nothing in the entire stack calls VIDSINK_DISPLAY_FRAME
+     *     without a decoder session initialized.
+     *   - viddec has the lifecycle ioctls vidsink lacks (VIDDEC_START/
+     *     VIDDEC_PAUSE). If the display-side frame pump -- the thing
+     *     that pops the queue on vsync and frees a slot -- is only
+     *     enabled by VIDDEC_INIT+START, then without it exactly two DE
+     *     buffers fill via the immediate-show path and every later push
+     *     waits for a slot that never frees. That story fits all twelve
+     *     rounds, including the 2s block.
+     * MJPEG is used as the codec id because its decoder is bundled in
+     * the very same library as vidsink -- if any codec's init wires up
+     * vidsink's surroundings, it's this one.
+     */
+    int vdec_fd = open("/dev/viddec", O_RDWR);
+    if (vdec_fd < 0) {
+        /* Not fatal -- the push loop below still runs and its timing
+         * data is valuable either way. */
+        char vdec_buf[96];
+        snprintf(vdec_buf, sizeof(vdec_buf), "open(/dev/viddec) FAILED errno=%d", errno);
+        tlog(vdec_buf);
+    } else {
+        struct video_config vcfg;
+        memset(&vcfg, 0, sizeof(vcfg));
+        vcfg.codec_id    = HC_AVCODEC_ID_MJPEG;
+        vcfg.sync_mode   = 0; /* AVSYNC_TYPE_FREERUN */
+        vcfg.decode_mode = VDEC_WORK_MODE_NORMAL;
+        vcfg.pic_width   = TEST_W;
+        vcfg.pic_height  = TEST_H;
+        vcfg.img_dis_mode = IMG_DIS_FULLSCREEN;
+        /* frame_rate/quick_mode left 0: units/semantics unverifiable
+         * with ffplayer closed-source, and 0-as-unknown is the safest
+         * reading; inventing values would confound the experiment. */
+
+        errno = 0;
+        int init_ret = ioctl(vdec_fd, VIDDEC_INIT, &vcfg);
+        int init_errno = errno;
+        errno = 0;
+        int start_ret = ioctl(vdec_fd, VIDDEC_START, 0);
+        char vdec_buf[128];
+        snprintf(vdec_buf, sizeof(vdec_buf),
+                 "VIDDEC_INIT ret=%d errno=%d; VIDDEC_START ret=%d errno=%d",
+                 init_ret, init_errno, start_ret, errno);
+        tlog(vdec_buf);
+        /* vdec_fd deliberately stays open: closing it may tear down
+         * whatever state the init built. */
+    }
+
     /* RGB565 = 2 bytes/pixel. Per PLATFORM_NOTES.md, libviddrv_imagedec.a
      * imports mmz_memalign/mmz_free, so this -- not plain heap -- is the
      * buffer source vidsink's own implementation actually uses. */
@@ -275,28 +338,14 @@ void vidsink_test_run(void)
      * (img_effect.mode = IMG_SHOW_NORMAL): zero effect, kept anyway
      * since it matches the only working in-tree caller.
      *
-     * Round 12: the avsync theory, now with real supporting evidence
-     * from the blobs' symbol tables:
-     *   - libviddrv_imagedec.a (the library containing vidsink_init)
-     *     IMPORTS avsync_get_stc_ms/avsync_get_stc_tick -- the display
-     *     path genuinely consults the STC clock;
-     *   - libauddrv.a EXPORTS the entire avsync implementation (and
-     *     avinit.c's weak-stub comment says so explicitly: the real
-     *     avsync_set_stc_ms lives in the audio driver) -- the STC is
-     *     advanced by the AUDIO subsystem;
-     *   - with no audio running, the STC plausibly never advances, and a
-     *     sink doing "hold each frame until the STC reaches its time"
-     *     would show its first frame or two and then hold everything
-     *     forever, with every ioctl still returning success. That
-     *     matches all eleven rounds.
-     * Two-part test, designed to A/B within a single run:
-     *   1. Log avsync_get_stc_ms() for both STC IDs on every iteration
-     *      (pure read). If the clock is already advancing on its own,
-     *      the theory dies right there in the log.
-     *   2. From push #4 onward (freeze is well-established by #2), drive
-     *      the clock forward manually with avsync_set_stc_ms(). If the
-     *      panel starts changing colors at exactly push #4, that's the
-     *      smoking gun.
+     * Round 12 tested the avsync-hold theory (vidsink's own library
+     * imports avsync_get_stc_*, the STC lives in the audio driver):
+     * falsified -- both STCs were free-running from boot, and manually
+     * driving stc0 worked (visible in the log) while changing nothing on
+     * screen. Its lasting contribution was the STC log itself, which
+     * exposed that each loop iteration takes ~4s against a sleep(2) --
+     * see the round 13 comments at the viddec init above and the push
+     * timing measurement below.
      * (avsync_pause_stc is declared in avsync.h but NOT exported by any
      * blob -- nm shows no definition anywhere -- so it must not be
      * called: undefined reference at link time.)
@@ -308,15 +357,19 @@ void vidsink_test_run(void)
             framebuf[i] = color;
         }
 
+        /*
+         * Round 12 result: both STCs were free-running from boot (so
+         * "frames held against a stopped clock" is falsified), and
+         * driving stc0 with avsync_set_stc_ms demonstrably worked (the
+         * log shows the reset take effect) while changing nothing on
+         * screen. The set-intervention is removed for round 13 -- it was
+         * inert without a decoder session, but with viddec initialized
+         * it might not be, and it would confound the experiment. The
+         * reads stay: they're free, and they're also what exposed the
+         * ~4s-per-iteration timing anomaly.
+         */
         uint32_t stc0 = avsync_get_stc_ms(AVSYNC_STCID_0);
         uint32_t stc1 = avsync_get_stc_ms(AVSYNC_STCID_1);
-        uint32_t stc_set = 0;
-        bool drove_stc = false;
-        if (color_idx >= 4) {
-            stc_set = (uint32_t)color_idx * 2000u;
-            avsync_set_stc_ms(AVSYNC_STCID_0, stc_set);
-            drove_stc = true;
-        }
 
         int fd = open("/dev/vidsink", O_WRONLY);
         if (fd < 0) {
@@ -392,8 +445,22 @@ void vidsink_test_run(void)
         vf.dst_area.w = TEST_W;
         vf.dst_area.h = TEST_H;
 
+        /*
+         * Round 13 diagnostic: time the push ioctl itself. Round 12's
+         * STC deltas showed ~4s per loop iteration against a sleep(2) --
+         * ~2 unaccounted seconds per push. If it's this call blocking,
+         * push_ms will say so directly, and a driver that waits ~2s then
+         * gives up would also recast ret=1 as "timed out/dropped" (we
+         * have never once seen ret=0).
+         */
+        struct timeval push_t0, push_t1;
+        gettimeofday(&push_t0, NULL);
         errno = 0;
         int ret = ioctl(fd, VIDSINK_DISPLAY_FRAME, &vf);
+        int push_errno = errno;
+        gettimeofday(&push_t1, NULL);
+        long push_ms = (push_t1.tv_sec - push_t0.tv_sec) * 1000L +
+                       (push_t1.tv_usec - push_t0.tv_usec) / 1000L;
 
         /*
          * Read-only diagnostic, no behavior change: does the driver
@@ -405,12 +472,11 @@ void vidsink_test_run(void)
         int eos = -1;
         int eos_ret = ioctl(fd, VIDSINK_CHECK_EOS, &eos);
 
-        char buf[200];
+        char buf[224];
         snprintf(buf, sizeof(buf),
-                 "push #%d color=%s ret=%d errno=%d eos_ret=%d eos=%d stc0=%lu stc1=%lu stc_set=%s%lu",
-                 color_idx, names[color_idx % num_colors], ret, errno, eos_ret, eos,
-                 (unsigned long)stc0, (unsigned long)stc1,
-                 drove_stc ? "" : "none/", (unsigned long)stc_set);
+                 "push #%d color=%s ret=%d errno=%d push_ms=%ld eos_ret=%d eos=%d stc0=%lu stc1=%lu",
+                 color_idx, names[color_idx % num_colors], ret, push_errno, push_ms, eos_ret, eos,
+                 (unsigned long)stc0, (unsigned long)stc1);
         tlog(buf);
 
         if (!first_push_logged) {
