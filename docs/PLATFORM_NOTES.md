@@ -397,9 +397,10 @@ chunks — see the source for the full loop.)
   both real. Video output leg complete.** (Note: panel refresh is
   ~49 Hz, not 60 — see the phase-2 section for the 60 fps-core pacing
   question this raises.)
-- **Now**: input polling (`hcuapi/input.h`) and audio via `audsink`
-  (working in-tree reference pattern already documented below) — the
-  remaining two legs of a libretro shim.
+- **Now**: input polling (`hcuapi/input.h`) and audio via `audsink` —
+  the remaining two legs of a libretro shim. Combined POC built
+  (`avinput_test.c`, see its section below), awaiting hardware test.
+  Deliverables: proven audio push path + the pad's button→keycode map.
 - **Later, explicitly deferred, not forgotten**: an SDL2 port. SDL2's
   backend model (`SDL_VideoDevice`/`SDL_AudioDevice`) would need this exact
   same fb0/`audsink` integration underneath — whichever of
@@ -1096,6 +1097,48 @@ Conclusions:
 **The video-output leg of the libretro shim is done.** Remaining legs:
 input polling (`hcuapi/input.h`) and audio out (`audsink`, working
 reference pattern above).
+
+## Combined audio + input POC (next hardware test)
+
+`avinput_test.c` covers the two remaining shim legs in one flash cycle
+(selector: `RUN_AVINPUT_TEST` in `main_sf2000.c`).
+
+**Audio**: `/dev/audsink` raw-PCM push, following the SDK's one working
+source-visible reference (`hrx_snd_mix()`, documented above):
+`AUDSINK_IOCTL_INIT` once (I2SO device bit — the SF2000's I2S+PWM-DAC
+path; `AVSYNC_TYPE_FREERUN` — the vidsink STC lesson applied
+preemptively; S16LE interleaved stereo @44.1 kHz; 4 KB × 8 periods,
+start threshold 2), then `AUDSINK_IOCTL_XFER` per ~23 ms batch with the
+reference's `poll(POLLOUT)` backpressure loop. Plays a continuous
+square-wave tone — integer-only math, unambiguous when heard.
+`AUDSINK_IOCTL_SET_VOLUME(80)` is attempted and logged but non-fatal
+(scale semantics undocumented — first thing to revisit if silent).
+A heartbeat log every ~256 batches includes `AUDSINK_IOCTL_DELAY`
+(buffered frames) — direct visibility into ring behavior for later
+latency tuning.
+
+**Input**: `/dev/input/event0` evdev polling, exactly as the stock UI's
+`key.c` does it (compact hcrtos `input_event {type, code, value}`).
+**Every event is logged raw** — deliberately unfiltered, because the
+SF2000 pad's actual button→keycode mapping is unknown and this log is
+how we learn it. The mapping table is a deliverable of this test.
+
+**Cross-wiring for cardless verification**: each button press advances
+the tone through C4→E4→G4→C5. Buttons audibly changing pitch = both
+legs confirmed without pulling the SD card.
+
+Expected outcomes worth distinguishing:
+- Tone + pitch changes: both legs done; read the log for the keycode
+  map.
+- Tone but no pitch change: audio fine; input dead — check whether
+  `event0` even exists (log will show the open failing) or events
+  arrive with unexpected type/value.
+- No tone but LED solid: audio path accepts data but nothing audible —
+  volume semantics, speaker-enable GPIO (`PINPAD_R07`/`T07` in
+  `setUpPins()`), or PWM-DAC config are the suspects, in that order.
+- `XFER stuck` lines in the log: the ring never drains — audsink's
+  consumer side isn't running; would echo the vidsink pattern and be
+  a real (if unwelcome) finding.
 
 ## Open questions
 

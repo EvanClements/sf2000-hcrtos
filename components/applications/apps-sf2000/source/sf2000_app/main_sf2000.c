@@ -15,15 +15,17 @@
 #include <ffplayer.h>
 #include "vidsink_test.h"
 #include "fb0_test.h"
+#include "avinput_test.h"
 
-/* Test selector -- at most one should be 1; both 0 restores normal
+/* Test selector -- at most one should be 1; all 0 restores normal
  * boot-video behavior. See the respective test sources /
  * docs/PLATFORM_NOTES.md for what these diagnostics are and how to read
  * their output (no UART on this unit -- LED blink codes + SD card log).
- * RUN_FB0_TEST is the current focus: the open-source fb0 output path,
- * after 14 rounds against the closed vidsink/viddec blobs stalled. */
+ * Current focus: RUN_AVINPUT_TEST, the last two shim legs (audio +
+ * input), video having been confirmed working via RUN_FB0_TEST. */
 #define RUN_VIDSINK_TEST 0
-#define RUN_FB0_TEST 1
+#define RUN_FB0_TEST 0
+#define RUN_AVINPUT_TEST 1
 
 
 static void exit_console(int signo)
@@ -178,7 +180,9 @@ void * main_sf2000(void *arg)
     api_video_init();
     api_audio_init();
     printf("%s %d\n", __FUNCTION__,__LINE__);
-#if RUN_FB0_TEST
+#if RUN_AVINPUT_TEST
+    avinput_test_run(); /* does not return */
+#elif RUN_FB0_TEST
     fb0_test_run(); /* does not return */
 #elif RUN_VIDSINK_TEST
     vidsink_test_run(); /* does not return */
