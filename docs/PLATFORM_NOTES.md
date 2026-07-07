@@ -386,13 +386,20 @@ chunks — see the source for the full loop.)
 
 ## Roadmap
 
-- **Now**: scope the video-frame-push integration (the real unknown —
-  see above). Likely needs an empirical test program: open `/dev/vidsink`,
-  push a solid-color or test-pattern `vframe_info` in `FF_PIX_FMT_RGB565LE`
-  at 320×240, see what actually happens on hardware.
+- ~~**Now**: scope the video-frame-push integration via `/dev/vidsink`.~~
+  **Done — outcome: vidsink/viddec path parked after 14 hardware rounds
+  (closed-blob machinery, see the investigation log below); video output
+  is instead CONFIRMED WORKING through the open-source fb0 path**
+  (320×240 RGB565, mmap + cache_flush — see the fb0 sections below).
+- **Now**: fb0 phase 2 — double-buffered `FBIOPAN_DISPLAY` +
+  `FBIO_WAITFORVSYNC` animation with FPS measurement (built, awaiting
+  hardware test).
+- **Then**: input polling (`hcuapi/input.h`) and audio via `audsink`
+  (working in-tree reference pattern already documented below) — the
+  remaining two legs of a libretro shim.
 - **Later, explicitly deferred, not forgotten**: an SDL2 port. SDL2's
   backend model (`SDL_VideoDevice`/`SDL_AudioDevice`) would need this exact
-  same `vidsink`/`audsink`/`mmz` integration underneath — whichever of
+  same fb0/`audsink` integration underneath — whichever of
   {direct libretro shim, SDL port} gets built first, the other becomes a
   thinner adapter on top of the same driver-integration work. Nothing done
   now is wasted either way.
@@ -1004,6 +1011,57 @@ flush cache" — with double-buffering via `FBIOPAN_DISPLAY` +
 `FBIO_WAITFORVSYNC` (both present in `kernel/fb.h`, and
 `hc16xx_fb.c` implements pan) as the immediate follow-up once basic
 output is proven.
+
+## ✅ fb0 POC CONFIRMED WORKING ON HARDWARE — the project has its video output path
+
+Tested on the real SF2000: the LCD visibly and consistently cycles
+red/green/blue/white. (The gradient→black beforehand is the pre-test
+boot state, as established by the round-13 control finding.) The log is
+pristine and worth recording in full detail:
+
+- **The boot-time fb0 config was already 320×240 RGB565**
+  (`r5/g6/b5`) — the format request was an identity operation. A
+  libretro core's RGB565 output needs zero conversion on this device.
+- `line_length = 640` — exactly `320 × 2`, **no row padding**. A core's
+  frame can be `memcpy`'d row-contiguous.
+- `smem_len = 10,418,176` (~10.4 MB, matching the DTS
+  `extra-buffer-size`) — room for ~30 full frames; double/triple
+  buffering is trivial.
+- `smem_start = 0x003ef000` (physical), mapped at `0x803ef000`
+  (kseg0/cached — consistent with `HCFB_MMAP_CACHE` + explicit
+  `cache_flush()` being the right coherency model).
+- `HCFBIOSET_SCALE(320/240 → 320/240)` (identity) and
+  `FBIOBLANK(UNBLANK)` both returned clean 0.
+
+After 14 fruitless rounds against the closed blobs, the open-source
+path worked on the **first attempt** — a strong argument for the
+"integrate against readable source only" doctrine going forward.
+
+## fb0 phase 2: double-buffered, vsync-paced animation (next hardware test)
+
+`fb0_test.c` extended for what a libretro core actually needs. The
+build now runs two slow color cycles (phase 1 behavior, kept as a
+built-in regression check — if colors show but animation doesn't, the
+break is in pan/vsync, not base output), then switches to full-speed
+double-buffered animation:
+
+- `yres_virtual = 2 × yres` (two stacked buffers — the same layout
+  LVGL's `LV_USE_DUAL_FRAMEBUFFER` mode uses; `hcfb_check_var` only
+  requires `yoffset + yres ≤ yres_virtual`).
+- Per frame: draw a moving white bar over dark blue into the back
+  buffer (motion makes tearing visible), `cache_flush`, flip via
+  `FBIOPAN_DISPLAY` (`hcfb_pan_display` reprograms the hardware
+  scan-out base from `yoffset`), pace via `FBIO_WAITFORVSYNC`
+  (`hcfb_waitforvblank`), swap.
+- FPS measured and logged every 120 frames (per-frame SD fsync logging
+  would throttle the loop and wreck the measurement). Pan/vsync
+  failures log once each rather than spamming.
+
+Success = smooth, tear-free motion at a plausible panel rate
+(~50–60 fps). A wildly-off FPS or visible tearing is diagnostic either
+way. After this, the remaining libretro-shim pieces are input polling
+(`/dev/input`-style, `hcuapi/input.h`) and audio via `audsink` (which
+has a working in-tree reference pattern already documented above).
 
 ## Open questions
 

@@ -15,9 +15,22 @@
  *     hc16xx_fb.c maps var.green.length == 6 straight to it), which is
  *     precisely a libretro core's natural output format.
  *
- * Expected on success: the LCD cycles solid red / green / blue / white
- * every 2 seconds. That's the whole point -- if this works, the project
- * has its video output path.
+ * PHASE 1 (CONFIRMED WORKING ON HARDWARE): static solid-color cycling
+ * through a single mapped buffer. Real-device log: boot config was
+ * already 320x240 RGB565, line_length exactly 640 (no padding),
+ * smem_len ~10.4 MB, every ioctl clean, colors visibly cycling. The
+ * project has its video output path.
+ *
+ * PHASE 2 (this build): what a libretro core actually needs --
+ * double-buffered, vsync-paced animation. After two slow color cycles
+ * (phase 1 behavior, ~16s, as a built-in regression check), switches to:
+ * draw a moving bar into the back buffer, FBIOPAN_DISPLAY to flip
+ * (hc16xx_fb.c's hcfb_pan_display reprograms the hardware scan-out base
+ * from yoffset), FBIO_WAITFORVSYNC to pace (maps to
+ * hcfb_waitforvblank), swap, repeat at full speed. Measures and logs
+ * FPS every 120 frames. Success = smooth, tear-free motion at a
+ * plausible panel rate (~50-60 fps); visible tearing or a wildly-off
+ * FPS number is diagnostic either way.
  *
  * Reporting channels (same scheme as vidsink_test.c -- no UART):
  *   1. The LCD itself.
@@ -27,7 +40,7 @@
  *        3 blinks -- configured (RGB565 320x240) + mmap'd
  *        4 blinks -- first fill written + unblanked
  *        fast blink forever -- a setup step failed; check the log
- *        solid on -- main loop alive, cycling colors
+ *        solid on -- loop alive (slow cycle, then animation)
  *   3. fsync'd log at media/mmcblk0p2/fb0_test.log.
  */
 
@@ -41,6 +54,7 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/time.h>
 
 #include <kernel/fb.h>
 #include <hcuapi/fb.h>
@@ -140,7 +154,11 @@ void fb0_test_run(void)
     vinfo.xres = TEST_W;
     vinfo.yres = TEST_H;
     vinfo.xres_virtual = TEST_W;
-    vinfo.yres_virtual = TEST_H; /* single buffer for the POC; double-buffer + FBIOPAN_DISPLAY is the follow-up */
+    /* Phase 2: two stacked buffers for FBIOPAN_DISPLAY flipping.
+     * hcfb_check_var only requires yoffset + yres <= yres_virtual, and
+     * smem_len (~10.4 MB measured in phase 1) holds ~30 full frames --
+     * two is trivial. Same layout LVGL's LV_USE_DUAL_FRAMEBUFFER uses. */
+    vinfo.yres_virtual = TEST_H * 2;
     vinfo.xoffset = 0;
     vinfo.yoffset = 0;
     vinfo.bits_per_pixel = 16;
@@ -159,8 +177,9 @@ void fb0_test_run(void)
         fail("FBIOGET_VSCREENINFO (re-read)", errno);
     }
     snprintf(buf, sizeof(buf),
-             "after put: %lux%lu bpp=%lu r%lu/g%lu/b%lu/a%lu",
+             "after put: %lux%lu virtual %lux%lu bpp=%lu r%lu/g%lu/b%lu/a%lu",
              (unsigned long)vinfo.xres, (unsigned long)vinfo.yres,
+             (unsigned long)vinfo.xres_virtual, (unsigned long)vinfo.yres_virtual,
              (unsigned long)vinfo.bits_per_pixel,
              (unsigned long)vinfo.red.length, (unsigned long)vinfo.green.length,
              (unsigned long)vinfo.blue.length, (unsigned long)vinfo.transp.length);
@@ -240,9 +259,14 @@ void fb0_test_run(void)
     const int num_colors = sizeof(colors) / sizeof(colors[0]);
 
     bool unblanked = false;
-    int color_idx = 0;
 
-    while (1) {
+    /*
+     * PHASE 1 (confirmed working on hardware): two slow solid-color
+     * cycles through the front buffer. Kept as a built-in regression
+     * check -- if these 8 fills show but the animation afterwards
+     * doesn't, the break is in pan/vsync, not in the base output path.
+     */
+    for (int color_idx = 0; color_idx < 2 * num_colors; color_idx++) {
         uint16_t color = colors[color_idx % num_colors];
 
         /* Respect line_length: the driver's row stride can exceed
@@ -272,7 +296,89 @@ void fb0_test_run(void)
 
         led_set(true); /* solid on: loop alive */
 
-        color_idx++;
         sleep(2);
+    }
+
+    /*
+     * PHASE 2: double-buffered, vsync-paced animation at full speed --
+     * the pattern a libretro core's video_refresh_cb needs. Per frame:
+     * draw into the back buffer, flip via FBIOPAN_DISPLAY (the in-tree
+     * hc16xx_fb.c reprograms the hardware scan-out base from yoffset),
+     * pace via FBIO_WAITFORVSYNC (hcfb_waitforvblank), swap. A white
+     * vertical bar sweeps over a dark blue background -- motion makes
+     * tearing visible if flips aren't actually vsync-latched. FPS is
+     * measured and logged every 120 frames; per-frame logging would
+     * throttle the loop with SD fsyncs and wreck the measurement.
+     */
+    tlog("phase 2: starting double-buffered animation (pan + vsync)");
+
+    size_t buf_stride = (size_t)vinfo.yres * finfo.line_length;
+    bool vsync_ok = true;   /* log the first vsync failure only */
+    bool pan_ok = true;     /* log the first pan failure only */
+    int back = 1;           /* front buffer currently 0 (yoffset 0) */
+    uint32_t frame = 0;
+    struct timeval fps_t0;
+    gettimeofday(&fps_t0, NULL);
+
+    while (1) {
+        uint8_t *backp = fbp + (size_t)back * buf_stride;
+
+        /* Dark blue background, 32px white bar sweeping right 2px per
+         * frame; a 1px yellow frame counter strip at the top-left grows
+         * with frame count mod width for an extra "is it advancing"
+         * visual. */
+        uint32_t bar_x = (frame * 2) % vinfo.xres;
+        for (uint32_t y = 0; y < vinfo.yres; y++) {
+            uint16_t *row = (uint16_t *)(backp + y * finfo.line_length);
+            for (uint32_t x = 0; x < vinfo.xres; x++) {
+                uint32_t dx = (x >= bar_x) ? x - bar_x : x + vinfo.xres - bar_x;
+                row[x] = (dx < 32) ? 0xFFFF : 0x0010; /* white bar on dark blue */
+            }
+        }
+        {
+            uint16_t *row0 = (uint16_t *)backp;
+            uint32_t len = frame % vinfo.xres;
+            for (uint32_t x = 0; x < len; x++) {
+                row0[x] = 0xFFE0; /* yellow */
+            }
+        }
+        cache_flush((void *)backp, (uint32_t)buf_stride);
+
+        /* Flip: point the hardware at the freshly-drawn buffer. */
+        vinfo.xoffset = 0;
+        vinfo.yoffset = (uint32_t)back * vinfo.yres;
+        errno = 0;
+        int pret = ioctl(fd, FBIOPAN_DISPLAY, &vinfo);
+        if (pret < 0 && pan_ok) {
+            pan_ok = false;
+            snprintf(buf, sizeof(buf), "FBIOPAN_DISPLAY FAILED ret=%d errno=%d (logging once)", pret, errno);
+            tlog(buf);
+        }
+
+        uint32_t dummy = 0;
+        errno = 0;
+        int vret = ioctl(fd, FBIO_WAITFORVSYNC, &dummy);
+        if (vret < 0 && vsync_ok) {
+            vsync_ok = false;
+            snprintf(buf, sizeof(buf), "FBIO_WAITFORVSYNC FAILED ret=%d errno=%d (logging once; free-running)", vret, errno);
+            tlog(buf);
+        }
+
+        back = back ? 0 : 1;
+        frame++;
+
+        if ((frame % 120) == 0) {
+            struct timeval now;
+            gettimeofday(&now, NULL);
+            long ms = (now.tv_sec - fps_t0.tv_sec) * 1000L +
+                      (now.tv_usec - fps_t0.tv_usec) / 1000L;
+            long fps_x10 = (ms > 0) ? (120L * 10000L) / ms : 0;
+            snprintf(buf, sizeof(buf),
+                     "frame %lu: last 120 frames in %ld ms (%ld.%ld fps) pan_ok=%d vsync_ok=%d",
+                     (unsigned long)frame, ms, fps_x10 / 10, fps_x10 % 10,
+                     pan_ok, vsync_ok);
+            tlog(buf);
+            gettimeofday(&fps_t0, NULL);
+        }
     }
 }
