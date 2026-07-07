@@ -45,6 +45,7 @@
 #include <hcuapi/pixfmt.h>
 #include <hcuapi/mmz.h>
 #include <hcuapi/dis.h>
+#include <hcuapi/avsync.h>
 #include <cpu_func.h>
 
 #include "vidsink_test.h"
@@ -270,14 +271,51 @@ void vidsink_test_run(void)
      * identical freeze. Kept the per-push open/close since it's harmless
      * and closer to a real streaming caller's likely usage anyway.
      * Round 10 (fresh mmz allocation per push): zero effect, reverted --
-     * see the buffer-allocation comment above. Round 11's change is in
-     * the vframe_info setup below: img_effect.mode = IMG_SHOW_NORMAL.
+     * see the buffer-allocation comment above. Round 11
+     * (img_effect.mode = IMG_SHOW_NORMAL): zero effect, kept anyway
+     * since it matches the only working in-tree caller.
+     *
+     * Round 12: the avsync theory, now with real supporting evidence
+     * from the blobs' symbol tables:
+     *   - libviddrv_imagedec.a (the library containing vidsink_init)
+     *     IMPORTS avsync_get_stc_ms/avsync_get_stc_tick -- the display
+     *     path genuinely consults the STC clock;
+     *   - libauddrv.a EXPORTS the entire avsync implementation (and
+     *     avinit.c's weak-stub comment says so explicitly: the real
+     *     avsync_set_stc_ms lives in the audio driver) -- the STC is
+     *     advanced by the AUDIO subsystem;
+     *   - with no audio running, the STC plausibly never advances, and a
+     *     sink doing "hold each frame until the STC reaches its time"
+     *     would show its first frame or two and then hold everything
+     *     forever, with every ioctl still returning success. That
+     *     matches all eleven rounds.
+     * Two-part test, designed to A/B within a single run:
+     *   1. Log avsync_get_stc_ms() for both STC IDs on every iteration
+     *      (pure read). If the clock is already advancing on its own,
+     *      the theory dies right there in the log.
+     *   2. From push #4 onward (freeze is well-established by #2), drive
+     *      the clock forward manually with avsync_set_stc_ms(). If the
+     *      panel starts changing colors at exactly push #4, that's the
+     *      smoking gun.
+     * (avsync_pause_stc is declared in avsync.h but NOT exported by any
+     * blob -- nm shows no definition anywhere -- so it must not be
+     * called: undefined reference at link time.)
      */
     while (1) {
         uint16_t color = colors[color_idx % num_colors];
         uint16_t *framebuf = framebufs[color_idx % NUM_BUFS];
         for (int i = 0; i < TEST_W * TEST_H; i++) {
             framebuf[i] = color;
+        }
+
+        uint32_t stc0 = avsync_get_stc_ms(AVSYNC_STCID_0);
+        uint32_t stc1 = avsync_get_stc_ms(AVSYNC_STCID_1);
+        uint32_t stc_set = 0;
+        bool drove_stc = false;
+        if (color_idx >= 4) {
+            stc_set = (uint32_t)color_idx * 2000u;
+            avsync_set_stc_ms(AVSYNC_STCID_0, stc_set);
+            drove_stc = true;
         }
 
         int fd = open("/dev/vidsink", O_WRONLY);
@@ -367,9 +405,12 @@ void vidsink_test_run(void)
         int eos = -1;
         int eos_ret = ioctl(fd, VIDSINK_CHECK_EOS, &eos);
 
-        char buf[160];
-        snprintf(buf, sizeof(buf), "push #%d color=%s ret=%d errno=%d eos_ret=%d eos=%d",
-                 color_idx, names[color_idx % num_colors], ret, errno, eos_ret, eos);
+        char buf[200];
+        snprintf(buf, sizeof(buf),
+                 "push #%d color=%s ret=%d errno=%d eos_ret=%d eos=%d stc0=%lu stc1=%lu stc_set=%s%lu",
+                 color_idx, names[color_idx % num_colors], ret, errno, eos_ret, eos,
+                 (unsigned long)stc0, (unsigned long)stc1,
+                 drove_stc ? "" : "none/", (unsigned long)stc_set);
         tlog(buf);
 
         if (!first_push_logged) {

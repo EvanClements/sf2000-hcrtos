@@ -785,6 +785,61 @@ the img_effect theory is both better-grounded and cheaper to test first.
 Round 11: set `vf.img_effect.mode = IMG_SHOW_NORMAL` (everything else
 unchanged; round 10's churn reverted back to two fixed buffers).
 
+## Round 11 result: img_effect falsified; the speaker noise was round 10's churn
+
+No visual change (13 pushes, same flat log). Two takeaways: the
+`IMG_SHOW_NULL`-vs-`NORMAL` theory is falsified (kept `IMG_SHOW_NORMAL`
+anyway since it matches the only working in-tree caller), and — because
+round 11 also had round 10's free/realloc churn reverted — the user
+reported **no audible noise this time**, confirming the round-10 speaker
+noise was tied to the per-push `mmz_free`/`mmz_memalign` churn against an
+engine still reading those buffers, not to anything fundamental.
+
+Every way of *calling* `VIDSINK_DISPLAY_FRAME` is now exhausted: content,
+cache handling, geometry, buffer identity, allocation freshness, fd
+lifetime, global effect toggle, per-frame effect mode, window enable,
+vblank pacing. Eleven rounds, one unchanged symptom.
+
+## Round 12: the avsync theory, now with hard symbol-table evidence
+
+Went back to the parked avsync candidate and checked the blobs' symbol
+tables (`nm` on the prebuilt `.a` files) instead of guessing:
+
+- **`libviddrv_imagedec.a` — the library containing `vidsink_init` —
+  imports `avsync_get_stc_ms`/`avsync_get_stc_tick`/`avsync_ms_to_stc_tick`/
+  `avsync_stc_tick_to_ms`.** The vidsink display path genuinely consults
+  the STC clock.
+- **`libauddrv.a` exports the entire avsync implementation** (11 `T`
+  symbols: `avsync_driver_init`, `avsync_get/set_stc_*`,
+  `avsync_video_update_stc`, …). `avinit.c`'s weak-stub comment says it
+  outright: the real `avsync_set_stc_ms` lives in the audio driver, and
+  the weak no-op stub exists only for logo-only builds without audio.
+  **The STC is advanced by the audio subsystem.**
+- With no audio running, the STC plausibly never advances. A sink doing
+  "hold each frame until the STC reaches its display time" would show
+  its first frame or two immediately (typical first-frame fast path /
+  prebuffer behavior) and then hold every subsequent frame forever —
+  with every ioctl returning success and real per-push hardware work
+  still happening. That matches all eleven rounds *and* both incidental
+  observations (per-push DMA noise, no error anywhere).
+- Caution from the same `nm` pass: `avsync_pause_stc` is declared in
+  `avsync.h` but **not exported by any blob** — calling it would be an
+  undefined reference at link time. Only the exported functions are
+  usable.
+
+Round 12 is designed to A/B within a single hardware run:
+
+1. **Read-only**: log `avsync_get_stc_ms()` for both STC IDs on every
+   iteration. If the clock is already advancing on its own, the theory
+   dies right there in the log without wasting the round.
+2. **Intervention from push #4 onward** (freeze is well-established by
+   push #2): drive the clock forward manually with
+   `avsync_set_stc_ms(AVSYNC_STCID_0, color_idx * 2000)`. If the panel
+   starts changing colors at exactly push #4, that's the smoking gun.
+
+These are direct kernel-function calls, legal from app code in this
+monolithic image — same precedent as `cache_flush()`.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
