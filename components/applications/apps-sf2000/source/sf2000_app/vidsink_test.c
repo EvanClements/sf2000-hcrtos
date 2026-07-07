@@ -200,37 +200,35 @@ void vidsink_test_run(void)
 
     /*
      * Round 13: initialize and start a viddec decoder session before
-     * pushing anything, without ever feeding it data. Rationale:
-     *   - Round 12's STC log revealed each loop iteration takes ~4s
-     *     against a sleep(2) -- roughly 2 unaccounted seconds per push,
-     *     almost certainly VIDSINK_DISPLAY_FRAME itself blocking. A
-     *     driver waiting ~2s for an internal resource then giving up
-     *     also recasts its ret=1: we've never once seen ret=0, and 1
-     *     may well mean "timed out/dropped", not success.
-     *   - Every vendor code path that displays anything -- video AND
-     *     still images (the MJPEG decoder lives in the same
-     *     libviddrv_imagedec.a as vidsink) -- goes through /dev/viddec
-     *     first. Nothing in the entire stack calls VIDSINK_DISPLAY_FRAME
-     *     without a decoder session initialized.
-     *   - viddec has the lifecycle ioctls vidsink lacks (VIDDEC_START/
-     *     VIDDEC_PAUSE). If the display-side frame pump -- the thing
-     *     that pops the queue on vsync and frees a slot -- is only
-     *     enabled by VIDDEC_INIT+START, then without it exactly two DE
-     *     buffers fill via the immediate-show path and every later push
-     *     waits for a slot that never frees. That story fits all twelve
-     *     rounds, including the 2s block.
-     * MJPEG is used as the codec id because its decoder is bundled in
-     * the very same library as vidsink -- if any codec's init wires up
-     * vidsink's surroundings, it's this one.
+     * pushing anything, without ever feeding it data -- testing whether
+     * VIDDEC_INIT+START is what enables the display-side frame pump.
+     *
+     * Round 13 result: THE RUN NEVER GOT PAST THIS BLOCK. The log ended
+     * at the DIS_SET_WIN_ONOFF line -- no viddec result line, no
+     * "mmz_memalign OK", zero pushes executed. One of open()/VIDDEC_INIT/
+     * VIDDEC_START hung or crashed the task (single combined log line
+     * couldn't say which -- fixed below with a log line before and after
+     * every call).
+     *
+     * And yet the user saw the exact same gradient -> black -> green
+     * sequence with ZERO pushes executed. That's the accidental control
+     * experiment that reframes every round since 3: the black->green was
+     * never our frames at all (see the corrected history comment above
+     * the push loop).
      */
+    tlog("viddec: opening /dev/viddec ...");
     int vdec_fd = open("/dev/viddec", O_RDWR);
     if (vdec_fd < 0) {
         /* Not fatal -- the push loop below still runs and its timing
          * data is valuable either way. */
         char vdec_buf[96];
-        snprintf(vdec_buf, sizeof(vdec_buf), "open(/dev/viddec) FAILED errno=%d", errno);
+        snprintf(vdec_buf, sizeof(vdec_buf), "viddec: open FAILED errno=%d", errno);
         tlog(vdec_buf);
     } else {
+        char vdec_buf[128];
+        snprintf(vdec_buf, sizeof(vdec_buf), "viddec: open OK fd=%d, calling VIDDEC_INIT ...", vdec_fd);
+        tlog(vdec_buf);
+
         struct video_config vcfg;
         memset(&vcfg, 0, sizeof(vcfg));
         vcfg.codec_id    = HC_AVCODEC_ID_MJPEG;
@@ -245,13 +243,15 @@ void vidsink_test_run(void)
 
         errno = 0;
         int init_ret = ioctl(vdec_fd, VIDDEC_INIT, &vcfg);
-        int init_errno = errno;
+        snprintf(vdec_buf, sizeof(vdec_buf),
+                 "viddec: VIDDEC_INIT ret=%d errno=%d, calling VIDDEC_START ...",
+                 init_ret, errno);
+        tlog(vdec_buf);
+
         errno = 0;
         int start_ret = ioctl(vdec_fd, VIDDEC_START, 0);
-        char vdec_buf[128];
         snprintf(vdec_buf, sizeof(vdec_buf),
-                 "VIDDEC_INIT ret=%d errno=%d; VIDDEC_START ret=%d errno=%d",
-                 init_ret, init_errno, start_ret, errno);
+                 "viddec: VIDDEC_START ret=%d errno=%d", start_ret, errno);
         tlog(vdec_buf);
         /* vdec_fd deliberately stays open: closing it may tear down
          * whatever state the init built. */
@@ -263,15 +263,28 @@ void vidsink_test_run(void)
     size_t frame_size = (size_t)TEST_W * TEST_H * 2;
 
     /*
-     * Round 3 (DIS_SET_WIN_ONOFF) got real, changing content onto the
-     * panel for the first time -- gradient, then black, then solid green
-     * -- but then froze on green forever, despite the log showing the
-     * color argument continuing to cycle red/green/blue/white with
-     * ret=1/errno=0 on every push. Round 4 double-buffered (two fixed
-     * mmz allocations, alternating addresses) with zero effect: identical
-     * freeze at color index 1. Round 9 tried open/close /dev/vidsink per
-     * push instead of one long-lived fd: also zero effect, identical
-     * freeze.
+     * CORRECTED HISTORY (round 13's accidental control experiment): the
+     * gradient -> black -> green sequence occurs even in a run where
+     * ZERO pushes execute (round 13 hung in the viddec block above,
+     * before allocating buffers or pushing anything, and the screen did
+     * exactly the same thing). The black->green comes from the
+     * DIS_SET_WIN_ONOFF call alone -- enabling the MAIN layer starts the
+     * DE scanning an uninitialized (zeroed) internal YCbCr buffer, and
+     * all-zero chroma renders as green. It was never our RGB565 green.
+     * Rounds 3-12's "first push skipped, second push latches" reading
+     * was a misattribution: NO push has ever reached the panel in any
+     * round. The ~2s block inside VIDSINK_DISPLAY_FRAME (round 12's STC
+     * deltas) plus never-seen ret=0 now reads as: enqueue, wait for a
+     * consumer that doesn't exist, time out, drop.
+     *
+     * (Historical notes below kept for the per-round record; read them
+     * through the lens of the correction above.)
+     *
+     * Round 3 (DIS_SET_WIN_ONOFF): first appearance of black->green --
+     * now understood as the window-enable artifact, not our frames.
+     * Round 4 double-buffered (two fixed mmz allocations, alternating
+     * addresses): zero effect. Round 9 tried open/close /dev/vidsink per
+     * push instead of one long-lived fd: also zero effect.
      *
      * The freeze is remarkably specific: it's not "shows red, then gets
      * stuck on red" -- every round, the *first* color to actually reach

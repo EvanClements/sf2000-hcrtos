@@ -897,6 +897,57 @@ Round 13 changes:
   unverifiable with ffplayer closed-source, and inventing values would
   confound the experiment.
 
+## Round 13 result: the accidental control experiment — no push has EVER displayed
+
+Round 13's log ends after the `DIS_SET_WIN_ONOFF` line. No viddec result
+line, no `mmz_memalign OK`, **zero pushes executed** — one of
+`open("/dev/viddec")` / `VIDDEC_INIT` / `VIDDEC_START` hung or killed the
+task (the single combined log line couldn't say which; now fixed with a
+log line before and after every call).
+
+And yet the screen showed the exact same gradient → black → green →
+freeze sequence, confirmed against rounds 3–12. **With zero pushes.**
+That's an accidental control experiment, and it overturns the core
+assumption held since round 3:
+
+- **The black → green sequence comes from `DIS_SET_WIN_ONOFF` alone.**
+  It first appeared in round 3 — the same round that call was added.
+  Enabling the MAIN layer evidently starts the display engine scanning
+  an uninitialized (zeroed) internal YCbCr buffer, and all-zero chroma
+  renders as green — the classic "green screen" of blank YUV. It was
+  never our RGB565 `0x07E0` green.
+- **No `VIDSINK_DISPLAY_FRAME` push has ever reached the panel, in any
+  round.** There was no "first frame skipped, second frame latches" —
+  there was never anything. Every conclusion of the form "the freeze
+  lands at color index 1" was pattern-matching on an artifact.
+- The ~2s block per push (round 12's STC deltas) and the never-once-seen
+  `ret=0` now read coherently: **enqueue, wait ~2s for a consumer that
+  doesn't exist, time out, drop.** vidsink's frame queue has no
+  consumer in our configuration — the consumer is presumably created by
+  the decoder/player machinery we're not running (and whose bare
+  `VIDDEC_INIT` hangs when called cold, per this same round).
+
+Strategic implications, recorded for the next session:
+
+1. **The fb0 path is the proven, open-source, already-working
+   alternative.** The stock UI renders through `/dev/fb0` via LVGL
+   (`fbdev_rtos.c`), the kernel-side driver is fully in-tree and readable
+   (`components/kernel/source/drivers/video/hc16xx_fb.c`), and the
+   panel's native 320×240@RGB565 exactly matches a libretro core's
+   natural output. Pushing core frames through fb0 (direct buffer write
+   + pan/flip, as LVGL does) does not depend on any closed blob
+   behavior. This is now the recommended unblocking path for the
+   project's actual goal, with vidsink relegated to a
+   nice-if-it-ever-works video-layer option.
+2. If the vidsink investigation continues, the next question is not "how
+   to call DISPLAY_FRAME" (13 rounds say the call is fine) but "what
+   creates the queue consumer." The instrumented viddec block in round
+   14 will at least identify which call hangs, and whether it fails
+   cleanly with the right errno instead when given different config.
+3. The round-1/2 "rainbow gradient" (pre-window-enable state) is also an
+   artifact of scanning garbage — unrelated to our buffer contents, per
+   the same control logic.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
