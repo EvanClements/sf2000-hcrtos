@@ -391,10 +391,13 @@ chunks — see the source for the full loop.)
   (closed-blob machinery, see the investigation log below); video output
   is instead CONFIRMED WORKING through the open-source fb0 path**
   (320×240 RGB565, mmap + cache_flush — see the fb0 sections below).
-- **Now**: fb0 phase 2 — double-buffered `FBIOPAN_DISPLAY` +
-  `FBIO_WAITFORVSYNC` animation with FPS measurement (built, awaiting
-  hardware test).
-- **Then**: input polling (`hcuapi/input.h`) and audio via `audsink`
+- ~~**Now**: fb0 phase 2 — double-buffered `FBIOPAN_DISPLAY` +
+  `FBIO_WAITFORVSYNC` animation with FPS measurement.~~ **Done —
+  confirmed on hardware: steady 49.0–49.2 fps, tear-free, pan+vsync
+  both real. Video output leg complete.** (Note: panel refresh is
+  ~49 Hz, not 60 — see the phase-2 section for the 60 fps-core pacing
+  question this raises.)
+- **Now**: input polling (`hcuapi/input.h`) and audio via `audsink`
   (working in-tree reference pattern already documented below) — the
   remaining two legs of a libretro shim.
 - **Later, explicitly deferred, not forgotten**: an SDL2 port. SDL2's
@@ -1062,6 +1065,37 @@ Success = smooth, tear-free motion at a plausible panel rate
 way. After this, the remaining libretro-shim pieces are input polling
 (`/dev/input`-style, `hcuapi/input.h`) and audio via `audsink` (which
 has a working in-tree reference pattern already documented above).
+
+## ✅ fb0 phase 2 CONFIRMED: double-buffered vsync-paced animation works
+
+Hardware-tested: slow color fills good, motion visibly smooth. The log
+is unambiguous — 4200+ frames, `pan_ok=1 vsync_ok=1` on every report,
+and an absolutely steady **49.0–49.2 fps** (120 frames per ~2443 ms,
+variance under ±5 ms across 35 consecutive windows). The driver
+accepted `yres_virtual = 480` (flip layout) as-is.
+
+Conclusions:
+
+- `FBIOPAN_DISPLAY` + `FBIO_WAITFORVSYNC` both genuinely work — flips
+  are hardware-latched and vsync blocking is real (the steadiness of
+  the number is itself the proof: a free-running loop would drift).
+- The full per-frame CPU cost (draw 320×240 + `cache_flush` + flip +
+  wait) fits comfortably inside one refresh at this resolution.
+- **The panel's actual refresh rate is ~49 Hz, not 60.** That's the
+  vsync-locked ceiling. New open question logged below: most retro
+  cores target ~60 fps (NES/SNES ≈ 60.1, GBA ≈ 59.7), so a vsync-locked
+  shim would run games ~18% slow (with matching audio pitch drop if
+  audio is clocked off video). Options to investigate, in rough order:
+  (a) drive the panel faster via `DIS_SET_LCD_PARAM` / DTS RGB timing
+  (`dis_rgb_timing_param` exposes the pixel clock and porches — the
+  stock firmware plays ~60 fps-native games somehow, so the panel may
+  tolerate more); (b) don't vsync-lock — free-run with tear-avoidance
+  via triple buffering; (c) frame-pace 60→49 with occasional drops
+  (audio stays correct, video judders slightly).
+
+**The video-output leg of the libretro shim is done.** Remaining legs:
+input polling (`hcuapi/input.h`) and audio out (`audsink`, working
+reference pattern above).
 
 ## Open questions
 
