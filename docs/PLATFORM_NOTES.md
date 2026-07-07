@@ -948,6 +948,63 @@ Strategic implications, recorded for the next session:
    artifact of scanning garbage — unrelated to our buffer contents, per
    the same control logic.
 
+## Round 14 result: VIDDEC_INIT is the hang — vidsink/viddec path parked
+
+The instrumented log pinpointed it: `viddec: open OK fd=5, calling
+VIDDEC_INIT ...` is the final line. **`VIDDEC_INIT` blocks forever**, even
+with a minimal MJPEG config — the blob's decoder init needs machinery we
+can't conjure blind (this is where hcplayer does its heavy lifting:
+kshm feeds, decode tasks, whatever else). Screen behavior (same
+gradient → black → green with zero pushes) re-confirms the round-13
+control finding.
+
+The vidsink/viddec route is hereby **parked**, with 14 rounds of
+findings recorded above for whoever picks it up again. The two open
+threads if anyone does: (a) what creates vidsink's queue consumer, and
+(b) what `VIDDEC_INIT` blocks on — both likely answerable only by
+disassembling the blobs or obtaining HiChip's internal docs/examples
+(e.g. via the `ignatzdraconis` RetroArch-attempt code, still unlocated).
+
+## The fb0 proof-of-concept (current focus)
+
+Per the strategic pivot above, `fb0_test.c` now exists alongside
+`vidsink_test.c` (selector defines at the top of `main_sf2000.c`:
+`RUN_FB0_TEST` / `RUN_VIDSINK_TEST`). It follows the **working** LVGL
+driver's call sequence (`fbdev_rtos.c`) against the **open-source**
+kernel driver (`hc16xx_fb.c`), no blobs involved:
+
+1. `open("/dev/fb0")`;
+2. `FBIOGET_VSCREENINFO` → log the boot-time config;
+3. request 320×240 **RGB565** via `FBIOPUT_VSCREENINFO` —
+   `hc16xx_fb.c` maps `bits_per_pixel==16 && green.length==6` directly
+   to `HCFB_FMT_RGB565`, a native hardware format (confirmed by reading
+   the driver source, lines ~531–532). The LVGL config uses
+   ARGB1555/4444 instead because the UI layer wants per-pixel alpha over
+   video; a libretro core wants opaque fullscreen RGB565, which is
+   exactly what a core outputs — zero conversion;
+4. `FBIOGET_FSCREENINFO` → `smem_len`/`line_length` (row stride is
+   respected when filling — the driver may pad);
+5. 1:1 `HCFBIOSET_SCALE` derived from `DIS_GET_SCREEN_INFO`, same as
+   `fbdev_calc_scale()` in the working driver;
+6. `HCFBIOSET_MMAP_CACHE(HCFB_MMAP_CACHE)` + `mmap`, cached writes with
+   explicit `cache_flush()` after each fill — the same
+   flush-after-CPU-write pattern the LVGL GE path uses;
+7. fill the mapped buffer with a solid color, then
+   `FBIOBLANK(FB_BLANK_UNBLANK)` after the **first** fill — the layer
+   starts blanked, and the working driver unblanks only after its first
+   flush;
+8. loop: red/green/blue/white every 2s, everything logged (fsync'd) to
+   `media/mmcblk0p2/fb0_test.log`, same LED blink codes as the vidsink
+   test.
+
+Success = the LCD visibly cycles colors. That would confirm the
+project's video-output path end-to-end: a libretro core's
+`video_refresh_cb` becomes "write RGB565 into the mapped fb0 buffer,
+flush cache" — with double-buffering via `FBIOPAN_DISPLAY` +
+`FBIO_WAITFORVSYNC` (both present in `kernel/fb.h`, and
+`hc16xx_fb.c` implements pan) as the immediate follow-up once basic
+output is proven.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
