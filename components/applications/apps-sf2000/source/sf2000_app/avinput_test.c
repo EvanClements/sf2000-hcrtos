@@ -12,13 +12,20 @@
  * over sine deliberately: integer-only math (no libm), and unambiguous
  * "the audio path works" evidence when heard.
  *
- * Input: standard evdev pattern on /dev/input/event0, exactly as the
- * stock UI's own key.c does it (poll + read of the compact hcrtos
- * struct input_event {type, code, value}). EVERY event is logged with
- * raw type/code/value -- deliberately not filtering to expected codes,
- * since the real button-to-keycode mapping for the SF2000's pad is
- * unknown and this log is how we learn it (that mapping table is a
- * deliverable of this test, needed for the shim's input leg).
+ * Input, round 2: the first hardware run found /dev/input/event0 does
+ * not exist in this trimmed build (ENOENT) -- CONFIG_DRV_GPIO_KEY is
+ * off, its driver source isn't even in the trimmed tree, and the DTS
+ * has no key node (IR and ADC nodes are status="disabled"). Nothing
+ * registers an input device. But the pad's buttons are just GPIOs and
+ * this is a monolithic image: poll them directly with gpio_get_input().
+ * The button->pinpad map is undocumented anywhere public, so this test
+ * DISCOVERS it empirically: read-only scan of all 128 pinpads (reading
+ * is non-destructive -- no gpio_configure() calls, which are what could
+ * disturb LCD/SD lines), baseline-capture at startup to mask noisy/
+ * active pads, then log every stable level change with the pad name.
+ * The resulting button->pad map is a deliverable of this test.
+ * (The evdev attempt is kept, non-fatally: if a future config enables a
+ * real input driver, the log will say so and use it.)
  *
  * The two are cross-wired for self-evident verification without pulling
  * the SD card: each button PRESS advances the tone through a small
@@ -28,7 +35,7 @@
  * LED codes (same scheme as the other tests):
  *   1 blink  -- starting
  *   2 blinks -- /dev/audsink opened + inited
- *   3 blinks -- /dev/input/event0 opened
+ *   3 blinks -- input ready (evdev or GPIO-scan fallback)
  *   4 blinks -- first audio batch accepted
  *   fast blink forever -- a setup step failed; check the log
  *   solid on -- main loop alive (tone playing, input polled)
@@ -150,14 +157,23 @@ void avinput_test_run(void)
         fail("AUDSINK_IOCTL_INIT", errno);
     }
 
-    /* Best-effort, logged, non-fatal: the volume scale's semantics are
-     * undocumented; if the tone is silent this line is the first thing
-     * to revisit. */
+    /* Best-effort, logged, non-fatal. Round 1 result: the
+     * pointer-argument form failed with EFAULT (errno=14), so the
+     * driver evidently doesn't dereference a caller pointer for this
+     * cmd. Try the direct-value form this round; log both attempts so
+     * the log tells the whole story. If the tone is silent, this
+     * remains the first thing to revisit. */
     uint8_t vol = 80;
     errno = 0;
     int vret = ioctl(afd, AUDSINK_IOCTL_SET_VOLUME, &vol);
-    snprintf(buf, sizeof(buf), "AUDSINK_IOCTL_SET_VOLUME(80) ret=%d errno=%d", vret, errno);
+    snprintf(buf, sizeof(buf), "AUDSINK_IOCTL_SET_VOLUME(&vol) ret=%d errno=%d", vret, errno);
     tlog(buf);
+    if (vret < 0) {
+        errno = 0;
+        vret = ioctl(afd, AUDSINK_IOCTL_SET_VOLUME, 80);
+        snprintf(buf, sizeof(buf), "AUDSINK_IOCTL_SET_VOLUME(80 direct) ret=%d errno=%d", vret, errno);
+        tlog(buf);
+    }
 
     /*
      * The SF2000 has a single speaker. Keep pushing stereo frames (a
@@ -176,13 +192,66 @@ void avinput_test_run(void)
 
     led_blink(2, 200, 200);
 
-    /* ---- input leg: evdev open ---- */
+    /* ---- input leg: evdev if it exists, else GPIO scan ---- */
 
+    /* Round 1 hardware result: ENOENT -- no input driver registers
+     * event0 in this build. Non-fatal now (round 1's fail() here killed
+     * the run before the first audio batch, so the silence proved
+     * nothing about audio). */
     int kfd = open("/dev/input/event0", O_RDONLY);
     if (kfd < 0) {
-        fail("open(/dev/input/event0)", errno);
+        snprintf(buf, sizeof(buf),
+                 "open(/dev/input/event0) failed errno=%d -- falling back to GPIO scan", errno);
+        tlog(buf);
+    } else {
+        tlog("open(/dev/input/event0) OK");
     }
-    tlog("open(/dev/input/event0) OK");
+
+    /*
+     * GPIO scan baseline: sample every pinpad (read-only; no
+     * gpio_configure calls) repeatedly, mask out pads that fluctuate on
+     * their own (active bus lines: LCD, SD, I2S, ...) plus the pads
+     * setUpPins() actively drives (the LED one would otherwise
+     * self-trigger every time we blink it). What survives is the set of
+     * stable pads worth watching -- pressed buttons will flip one of
+     * them away from its baseline level.
+     */
+    static uint8_t gpio_base[PINPAD_MAX];   /* baseline level per pad */
+    static uint8_t gpio_mask[PINPAD_MAX];   /* 1 = watch this pad */
+    static uint8_t gpio_last[PINPAD_MAX];   /* last stable level seen */
+    static uint8_t gpio_flips[PINPAD_MAX];  /* transition counter for late noise masking */
+    static const char bank_names[4] = { 'L', 'B', 'R', 'T' };
+
+    for (int p = 0; p < PINPAD_MAX; p++) {
+        gpio_mask[p] = 1;
+        gpio_base[p] = (gpio_get_input(p) > 0) ? 1 : 0;
+    }
+    /* Pads this test / setUpPins() drives: never watch. */
+    gpio_mask[PINPAD_L00] = 0; /* charging LED (we blink it) */
+    gpio_mask[PINPAD_R05] = 0; /* AV/LCD switch */
+    gpio_mask[PINPAD_R07] = 0; /* speaker enable */
+    gpio_mask[PINPAD_T07] = 0; /* speaker fix */
+
+    int masked = 4;
+    for (int round = 0; round < 20; round++) {
+        usleep(10 * 1000);
+        for (int p = 0; p < PINPAD_MAX; p++) {
+            if (!gpio_mask[p]) {
+                continue;
+            }
+            uint8_t lvl = (gpio_get_input(p) > 0) ? 1 : 0;
+            if (lvl != gpio_base[p]) {
+                gpio_mask[p] = 0; /* fluctuates on its own -- not a button at rest */
+                masked++;
+            }
+        }
+    }
+    memcpy(gpio_last, gpio_base, sizeof(gpio_last));
+    snprintf(buf, sizeof(buf),
+             "gpio scan baseline done: watching %d of %d pads (%d masked as noisy/driven)",
+             PINPAD_MAX - masked, PINPAD_MAX, masked);
+    tlog(buf);
+
     led_blink(3, 200, 200);
 
     /* ---- main loop: generate tone batches, drain input events ---- */
@@ -257,9 +326,10 @@ void avinput_test_run(void)
 
         led_set(true); /* solid: loop alive */
 
-        /* Drain all pending input events without blocking -- the audio
-         * ring's backpressure paces this loop (~23 ms/batch). */
-        while (1) {
+        /* Drain all pending evdev events without blocking (only if the
+         * device existed) -- the audio ring's backpressure paces this
+         * loop (~23 ms/batch). */
+        while (kfd >= 0) {
             struct pollfd kpfd;
             kpfd.fd = kfd;
             kpfd.events = POLLIN | POLLRDNORM;
@@ -281,6 +351,50 @@ void avinput_test_run(void)
                 snprintf(buf, sizeof(buf),
                          "press #%lu (code=%u) -> tone %s (%u Hz)",
                          (unsigned long)presses, (unsigned)ev.code,
+                         freq_names[freq_idx], (unsigned)freqs[freq_idx]);
+                tlog(buf);
+            }
+        }
+
+        /* GPIO scan: one pass over the watched pads per audio batch
+         * (~23 ms -- comfortably faster than a human button press).
+         * A level change away from baseline = press; back = release.
+         * Both are logged with the pad's bank name, building the
+         * button->pad map empirically. */
+        for (int p = 0; p < PINPAD_MAX; p++) {
+            if (!gpio_mask[p]) {
+                continue;
+            }
+            uint8_t lvl = (gpio_get_input(p) > 0) ? 1 : 0;
+            if (lvl == gpio_last[p]) {
+                continue;
+            }
+            gpio_last[p] = lvl;
+            /* A pad fluctuating slower than the 200 ms baseline window
+             * would survive the startup mask and spam the log (each line
+             * costs an SD fsync, which would also starve the audio
+             * ring). No real button gets pressed 100+ times in a run. */
+            if (++gpio_flips[p] > 100) {
+                gpio_mask[p] = 0;
+                snprintf(buf, sizeof(buf), "gpio: pad %c%02d masked late (noisy: >100 transitions)",
+                         bank_names[(p >> 5) & 3], p & 31);
+                tlog(buf);
+                continue;
+            }
+            bool is_press = (lvl != gpio_base[p]);
+            snprintf(buf, sizeof(buf), "gpio: pad %c%02d (%d) %d->%d [%s]",
+                     bank_names[(p >> 5) & 3], p & 31, p,
+                     lvl ? 0 : 1, lvl, is_press ? "press" : "release");
+            tlog(buf);
+
+            if (is_press) {
+                presses++;
+                freq_idx = (freq_idx + 1) % num_freqs;
+                half_period = TONE_RATE / (freqs[freq_idx] * 2);
+                snprintf(buf, sizeof(buf),
+                         "press #%lu (pad %c%02d) -> tone %s (%u Hz)",
+                         (unsigned long)presses,
+                         bank_names[(p >> 5) & 3], p & 31,
                          freq_names[freq_idx], (unsigned)freqs[freq_idx]);
                 tlog(buf);
             }

@@ -1140,6 +1140,53 @@ Expected outcomes worth distinguishing:
   consumer side isn't running; would echo the vidsink pattern and be
   a real (if unwelcome) finding.
 
+## avinput round 1 result: no input device exists in this build; audio untested (my bug)
+
+The round-1 log killed two birds with one line each:
+
+- `open(/dev/input/event0)` → **ENOENT**. Structural, not a fluke: this
+  trimmed build has **no button input path at all**. `CONFIG_DRV_INPUT=y`
+  (the evdev core) and the IR remote stack are on, but
+  `CONFIG_DRV_GPIO_KEY` is off, the gpio-key driver's *source* isn't
+  referenced by the trimmed input Makefile at all, and the SF2000 DTS
+  has no key node (`irc` and `adc` nodes are `status="disabled"`).
+  Nothing ever registers an input device.
+- The audio path got **zero test coverage** because my `fail()` on the
+  input open hard-loops — before the first `AUDSINK_IOCTL_XFER` was
+  ever issued. The reported silence proves nothing about audio. Test
+  design bug, fixed for round 2: input failures are non-fatal.
+- Bonus findings: `AUDSINK_IOCTL_INIT` returned clean `ret=0` (the init
+  parameters are accepted), `AUDSINK_IOCTL_SETDUPLICATE(MONO)` works
+  (`ret=0`), and `AUDSINK_IOCTL_SET_VOLUME(&vol)` fails with EFAULT —
+  the driver evidently doesn't take a caller pointer for that cmd
+  (round 2 also tries the direct-value form).
+
+## avinput round 2: GPIO-scan input discovery + audio actually running
+
+Since the pad's buttons are just GPIOs on a monolithic image, no driver
+is needed: poll `gpio_get_input()` directly. The button→pinpad map is
+undocumented anywhere public (checked the community docs and searchable
+code), so round 2 *discovers* it empirically:
+
+- **Read-only scan of all 128 pinpads** per audio batch (~23 ms —
+  comfortably faster than a human press). No `gpio_configure()` calls —
+  reading can't disturb the LCD/SD/I2S lines the way reconfiguring
+  could.
+- **Startup baseline**: sample every pad for ~200 ms; anything that
+  fluctuates on its own (active bus lines) gets masked, as do the four
+  pads `setUpPins()`/the LED code actively drive. What survives is the
+  watch list.
+- **Every stable level change is logged** with the pad's bank name
+  (`L`/`B`/`R`/`T` + index) and press/release direction — pressing each
+  button once, in a known order, turns the log into the button→pad map.
+  That map is the deliverable.
+- Late-noise guard: any pad that transitions >100 times gets masked
+  mid-run (each log line costs an SD fsync, which would otherwise
+  starve the audio ring).
+- Presses still advance the tone C4→E4→G4→C5 for cardless verification,
+  and the evdev path is kept (non-fatal) in case a future config
+  enables a real input driver.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
