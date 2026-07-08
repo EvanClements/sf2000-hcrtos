@@ -29,6 +29,28 @@ static ssize_t queryadc_read(struct file *filep, char *buffer, size_t buflen)
 	struct inode *inode = filep->f_inode;
 	struct adc_priv_1512 *priv = inode->i_private;
 	saradc_1512_reg_t *reg = (saradc_1512_reg_t *)priv->base;
+	int spin;
+
+	/*
+	 * LOCAL CHANGE (not upstream): drive the conversion handshake by
+	 * hand so each read returns a FRESH sample.
+	 *
+	 * The SAR completes one conversion, sets sar_int_st, and then waits
+	 * for that status to be acknowledged before starting the next one.
+	 * The KEY_ADC driver's ISR does exactly that -- it writes
+	 * sar_int_st=1 at the end of every interrupt (hc_15xx_key_adc.c
+	 * hc_1512_saradc_interrupt). In poll mode the interrupt is disabled,
+	 * so nothing ever acks it: the converter did a single conversion at
+	 * probe and halted, freezing sar_dout at the power-on resting code
+	 * (observed on SF2000: a constant 193/196 that never moved for any
+	 * input). So per read: ack the status to release the next
+	 * conversion, wait (bounded) for it to complete, then latch sar_dout.
+	 */
+	reg->sar_ctrl_reg0.sar_int_st = 0x01;	/* ack -> start next conversion */
+	for (spin = 0; spin < 100000; spin++) {
+		if (reg->sar_ctrl_reg0.sar_int_st)
+			break;			/* conversion complete */
+	}
 
 	sar_dout = reg->sar_ctrl_reg0.sar_dout;
 

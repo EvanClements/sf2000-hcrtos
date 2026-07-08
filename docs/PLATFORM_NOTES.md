@@ -1332,6 +1332,34 @@ continuous-conversion init — `repeat_num = 0x07`, `debounce = 0x05`,
 the right channel all along; the driver just wasn't re-sampling. Round
 4 (same button-sweep test procedure) is the next hardware run.
 
+## Round 4 result: still frozen — the conversion needs an explicit ack per read
+
+The free-running init alone didn't fix it: `sar_dout` still read a flat
+constant (196 this run vs 193 last run — the slight per-boot difference
+confirms it *does* do one real conversion at power-on, then stops). So
+the SAR isn't truly continuous even with `repeat_num = 0x07`.
+
+Re-reading the KEY driver's ISR closely found the missing piece: it
+writes `sar_int_st = 1` at the **end of every interrupt**. That status
+write is the *acknowledgement that releases the SAR to begin the next
+conversion*. The converter does one conversion, raises `sar_int_st`, and
+then waits for that bit to be acked before starting the next. In poll
+mode the interrupt is disabled, so nothing ever acks it — one
+conversion, then halt, forever. Exactly the frozen value we see.
+
+Fix (second local change, in `queryadc_read` now): drive the handshake
+by hand on every read — ack `sar_int_st` to start the next conversion,
+spin (bounded) until it re-asserts (conversion complete), then latch
+`sar_dout`. Each read thus returns a fresh sample.
+
+Also added a **min/max diagnostic** to avinput's heartbeat
+(`adc_win=[min..max]` since the previous heartbeat). This makes the
+next run self-diagnosing: if the window ever spreads, the SAR is
+converting live and any missed press is a detection/threshold issue we
+can tune in the app; if it stays pinned (`[196..196]`), the value is
+still frozen and the problem remains register-level, not press-logic.
+Round 5 is the next hardware run.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is

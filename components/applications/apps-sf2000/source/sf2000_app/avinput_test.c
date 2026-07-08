@@ -261,6 +261,12 @@ void avinput_test_run(void)
     uint32_t batch = 0;
     uint32_t presses = 0;
 
+    /* Per-heartbeat min/max of the raw ADC read: if these ever differ,
+     * the SAR is converting live (and any missed press is a detection/
+     * threshold issue); if they stay pinned equal, the value is still
+     * frozen (a driver/register problem, not our press logic). */
+    uint8_t adc_win_min = 255, adc_win_max = 0;
+
     while (1) {
         /* Generate one interleaved stereo S16 batch. */
         int16_t level = TONE_AMPLITUDE;
@@ -354,6 +360,8 @@ void avinput_test_run(void)
             unsigned char b = 0;
             if (read(adcfd, &b, 1) == 1) {
                 uint8_t v = b;
+                if (v < adc_win_min) adc_win_min = v;
+                if (v > adc_win_max) adc_win_max = v;
                 int d_stable = (int)v - (int)adc_stable;
                 if (d_stable < 0) d_stable = -d_stable;
                 if (d_stable > ADC_NOISE) {
@@ -399,11 +407,14 @@ void avinput_test_run(void)
             errno = 0;
             int dret = ioctl(afd, AUDSINK_IOCTL_DELAY, &delay);
             snprintf(buf, sizeof(buf),
-                     "heartbeat: batch=%lu presses=%lu tone=%s adc_now=%u adc_base=%u delay_ret=%d buffered_frames=%lu",
+                     "heartbeat: batch=%lu presses=%lu tone=%s adc_now=%u adc_base=%u adc_win=[%u..%u] delay_ret=%d buffered_frames=%lu",
                      (unsigned long)batch, (unsigned long)presses,
                      freq_names[freq_idx], (unsigned)adc_stable, (unsigned)adc_baseline,
+                     (unsigned)adc_win_min, (unsigned)adc_win_max,
                      dret, (unsigned long)delay);
             tlog(buf);
+            adc_win_min = 255;
+            adc_win_max = 0;
         }
     }
 }
