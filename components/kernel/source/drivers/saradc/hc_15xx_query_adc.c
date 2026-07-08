@@ -47,19 +47,39 @@ static int hc_1512_adc_reg_init(struct adc_priv_1512 *priv)
 {
 	saradc_1512_reg_t *reg = (saradc_1512_reg_t *)priv->base;
 
+	/*
+	 * LOCAL CHANGE (not upstream): configure the SAR for FREE-RUNNING
+	 * conversion so on-demand reads of sar_dout see LIVE values.
+	 *
+	 * The stock POLL init (repeat_num=0x01) latched a single conversion
+	 * at probe time, so sar_dout stayed frozen at the power-on resting
+	 * value regardless of input -- observed on the SF2000 as a constant
+	 * sar_dout=193 that never moved for buttons, stick, or the volume
+	 * wheel. The KEY_ADC driver (hc_15xx_key_adc.c hc_1512_saradc_init)
+	 * reads the SAME default channel and DOES see the button ladder,
+	 * because it runs the SAR continuously (repeat_num=0x07, sar_en
+	 * held on) and samples on each conversion. This mirrors that proven
+	 * init, minus the interrupt path: we poll, so leave sar_int_en off
+	 * and keep sar_en on rather than gating it behind an input-device
+	 * open() callback.
+	 */
 	reg->sar_ctrl_reg3.val = 0x00;
-
 	reg->sar_ctrl_reg3.sar_clk_sel = 0x01;
-	reg->sar_ctrl_reg2.default_value = 0xff;
+
+	reg->sar_ctrl_reg2.default_value = 0x00;
 	reg->sar_ctrl_reg2.debounce_value = 0x00;
 
-	reg->sar_ctrl_reg1.repeat_num = 0x01;
+	reg->sar_ctrl_reg1.repeat_num = 0x03;
 	reg->sar_ctrl_reg1.clk_div_num = 0x0f;
 	reg->sar_ctrl_reg1.sar_en = 0x01;
 
-	reg->sar_ctrl_reg1.clk_div_num = 0xff;
+	usleep(20000);
 
-	reg->sar_ctrl_reg1.sar_en = 0x01;
+	reg->sar_ctrl_reg0.sar_int_en = 0x00;   /* poll, no interrupt */
+	reg->sar_ctrl_reg2.debounce_value = 0x05;
+	reg->sar_ctrl_reg1.repeat_num = 0x07;   /* free-running conversions */
+	reg->sar_ctrl_reg1.clk_div_num = 0xff;
+	reg->sar_ctrl_reg1.sar_en = 0x01;       /* keep the SAR converting */
 
 	return 0;
 }

@@ -1306,6 +1306,32 @@ U/D/L/R, A/B/X/Y, L/R, Start/Select, then work the stick) turns the log
 into the button→voltage map that feeds the eventual `KEY_ADC` evdev
 path.
 
+## Round 3 result: driver works but read a FROZEN value — fixed to free-running
+
+The SAR-ADC driver came up cleanly (no boot hang): `queryadc0 OK:
+resting sar_dout baseline = 193`. But the value never moved — `adc_now`
+stayed exactly 193 through every heartbeat, across a full button sweep,
+both stick rotations, and the volume wheel. (The volume wheel *did*
+audibly change the tone volume — it's a separate hardware volume path,
+not our ADC read.)
+
+A constant value, not jitter, means a **frozen single conversion**, not
+a wrong channel. Confirmed by reading the KEY_ADC driver
+(`hc_15xx_key_adc.c`): it reads `sar_dout` on the **same** default
+channel (neither driver touches `sar_inpsel_core`) and *does* detect
+the button ladder — because it runs the SAR **free-running**
+(`repeat_num = 0x07`, `sar_en` held on, sampling each conversion). The
+ported query driver used the stock POLL config (`repeat_num = 0x01`),
+which latched one conversion at probe time; every later read returned
+that stale power-on resting code.
+
+Fix (local change to `hc_15xx_query_adc.c`'s `hc_1512_adc_reg_init`,
+clearly marked non-upstream): mirror the KEY driver's proven
+continuous-conversion init — `repeat_num = 0x07`, `debounce = 0x05`,
+`sar_en = 1`, interrupt left off since we poll. So the buttons were on
+the right channel all along; the driver just wasn't re-sampling. Round
+4 (same button-sweep test procedure) is the next hardware run.
+
 ## Open questions
 
 - ~~Does `vidsink`'s per-frame buffer need to be `mmz0`-allocated, or is
