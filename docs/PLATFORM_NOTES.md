@@ -397,10 +397,17 @@ chunks — see the source for the full loop.)
   both real. Video output leg complete.** (Note: panel refresh is
   ~49 Hz, not 60 — see the phase-2 section for the 60 fps-core pacing
   question this raises.)
-- **Now**: input polling (`hcuapi/input.h`) and audio via `audsink` —
-  the remaining two legs of a libretro shim. Combined POC built
-  (`avinput_test.c`, see its section below), awaiting hardware test.
-  Deliverables: proven audio push path + the pad's button→keycode map.
+- ~~**Now**: audio via `audsink`.~~ **Done — confirmed on hardware:
+  tone audible, ring buffer steady, backpressure pacing correct (see the
+  avinput round-2 section below).** Two of three shim legs (video +
+  audio) now proven.
+- **Now / BLOCKED on a scope decision**: input. Diagnosed on hardware —
+  the SF2000's buttons + thumbstick are a **SAR-ADC resistor ladder,
+  not GPIOs** (GPIO scan saw zero transitions; DTS/standby/Kconfig all
+  corroborate — see the avinput round-2 section). Enabling it needs the
+  upstream `saradc/` driver sources that the trimmed repo deliberately
+  excludes, plus a `CONFIG_SAR_ADC`/`CONFIG_POLL_ADC` + DTS change. Plan
+  laid out below; awaiting a decision on how to source the driver.
 - **Later, explicitly deferred, not forgotten**: an SDL2 port. SDL2's
   backend model (`SDL_VideoDevice`/`SDL_AudioDevice`) would need this exact
   same fb0/`audsink` integration underneath — whichever of
@@ -1186,6 +1193,69 @@ code), so round 2 *discovers* it empirically:
 - Presses still advance the tone C4→E4→G4→C5 for cardless verification,
   and the evdev path is kept (non-fatal) in case a future config
   enables a real input driver.
+
+## ✅ audio leg CONFIRMED; ✅ buttons diagnosed as SAR-ADC, not GPIO (avinput round 2 result)
+
+**Audio: working, and cleanly.** The tone was audible, and the log is
+textbook: `AUDSINK_IOCTL_INIT ret=0`, `first XFER accepted: ret=0`
+(a *real* success code — contrast vidsink's eternal, meaningless
+`ret=1`), and heartbeats showing `buffered_frames` rock-steady at
+~830–833 across 768+ batches. That steadiness is the proof the
+producer/consumer loop is balanced: the ring drains at exactly the
+consumption rate and `poll(POLLOUT)` backpressure is pacing us
+correctly. `SETDUPLICATE(MONO)` works (`ret=0`). **The audio leg of the
+shim is done.** (Loose end, parked: `AUDSINK_IOCTL_SET_VOLUME` rejects
+both the pointer and direct-value argument forms with EFAULT — some
+third calling convention, or it's gated on state we don't set. The
+default level is audible, so this is a later polish item, not a
+blocker.)
+
+**Buttons are on a SAR-ADC resistor ladder, not GPIOs — definitively.**
+The GPIO scan watched 123 of 128 pads and saw **zero** transitions
+across a full button sweep *and* two complete thumbstick rotations. That
+plus four independent in-tree signals nails the mechanism:
+
+- The board DTS has an `adc` node (`devpath = "/dev/adc"`) with
+  `adc_ref_voltage = <1890>` commented *"voltage value(mV) when no any
+  key pressed"* — the signature of an ADC key ladder (many buttons
+  encoded as distinct voltages on one analog line).
+- A sibling `queryadc0` node (`devpath = "/dev/queryadc0"`) — a raw
+  ADC-voltage query interface.
+- `com_api.c`'s standby code calls `STANDBY_SET_WAKEUP_BY_SARADC` with a
+  `struct standby_saradc_setting { channel, min, max }` and comments
+  *"we can wake up by 2 ways: ir and sacadc key"* — buttons wake the
+  device via SAR-ADC voltage *windows*, confirming buttons ARE saradc.
+- `drivers/saradc/Kconfig` offers exactly the expected drivers:
+  `CONFIG_KEY_ADC` ("key adc driver"), `CONFIG_POLL_ADC` ("poll adc
+  driver"), `CONFIG_TOUCH_ADC`.
+
+The analog thumbstick fits the same story: two ADC channels (X/Y axes),
+so it needs the ADC path too — a GPIO scan was never going to see it.
+
+**Blocker for the input leg — a genuine scope expansion:** the trimmed
+tree deliberately omits the SAR-ADC driver. Present: only
+`saradc/hc_saradc_clk_init.c` (clock setup). **Absent**: the driver core
+(`saradc.c`), the key/query/touch sources (`hc_key_adc.c`,
+`hc_query_adc.c`, `hc_touch_adc.c`), and any ADC uapi header. The
+configs are off (`# CONFIG_SAR_ADC is not set`,
+`# CONFIG_DRV_ADC is not set`) and the DTS `adc`/`queryadc0` nodes are
+`status = "disabled"`. This is expected — the trim keeps only files an
+actual build compiled, and this build never enabled ADC.
+
+**Planned enablement (needs upstream sources this repo excludes):**
+1. Pull the upstream `saradc/` driver sources + ADC uapi header from a
+   full hcrtos checkout into the trimmed tree.
+2. Enable `CONFIG_SAR_ADC` + `CONFIG_POLL_ADC` (the raw-query path is
+   the right POC — it reads voltage directly, so we can *discover* the
+   per-button voltage table empirically instead of needing thresholds
+   up front, exactly as the GPIO scan was meant to discover pad
+   assignments).
+3. Enable the `queryadc0` DTS node (`status = "okay"`).
+4. Rewrite avinput's input leg to read `/dev/queryadc0` and log voltage;
+   pressing each button in a known order yields the button→voltage map.
+5. Later, feed those thresholds into `CONFIG_KEY_ADC` + the DTS to get
+   proper evdev events (`/dev/input/event0`), which the *first* avinput
+   version already knows how to consume.
 
 ## Open questions
 
