@@ -401,13 +401,12 @@ chunks — see the source for the full loop.)
   tone audible, ring buffer steady, backpressure pacing correct (see the
   avinput round-2 section below).** Two of three shim legs (video +
   audio) now proven.
-- **Now / BLOCKED on a scope decision**: input. Diagnosed on hardware —
-  the SF2000's buttons + thumbstick are a **SAR-ADC resistor ladder,
-  not GPIOs** (GPIO scan saw zero transitions; DTS/standby/Kconfig all
-  corroborate — see the avinput round-2 section). Enabling it needs the
-  upstream `saradc/` driver sources that the trimmed repo deliberately
-  excludes, plus a `CONFIG_SAR_ADC`/`CONFIG_POLL_ADC` + DTS change. Plan
-  laid out below; awaiting a decision on how to source the driver.
+- **Now**: input via SAR-ADC. Diagnosed on hardware — the SF2000's
+  buttons + thumbstick are a **SAR-ADC resistor ladder, not GPIOs**.
+  Driver now ported + enabled: `CONFIG_SAR_ADC`/`CONFIG_POLL_ADC`,
+  `queryadc0` DTS node on, avinput reads `/dev/queryadc0` to discover
+  the button→voltage map (avinput round-3 section below). Awaiting the
+  hardware test.
 - **Later, explicitly deferred, not forgotten**: an SDL2 port. SDL2's
   backend model (`SDL_VideoDevice`/`SDL_AudioDevice`) would need this exact
   same fb0/`audsink` integration underneath — whichever of
@@ -1256,6 +1255,56 @@ actual build compiled, and this build never enabled ADC.
 5. Later, feed those thresholds into `CONFIG_KEY_ADC` + the DTS to get
    proper evdev events (`/dev/input/event0`), which the *first* avinput
    version already knows how to consume.
+
+## avinput round 3: SAR-ADC query driver ported and enabled (next hardware test)
+
+Executed the plan above. A full same-lineage hcrtos SDK was mirrored to
+`EvanClements/hcrtos_sdk` and added to the session; the SAR-ADC sources
+were ported from it. Details worth keeping:
+
+- **Ported 3 files** into `components/kernel/source/drivers/saradc/`:
+  `hc_query_adc.c` (SoC dispatcher — `#include`s the 15xx impl),
+  `hc_15xx_query_adc.c` (the HC15xx driver), and
+  `adc_15xx_reg_struct.h` (register overlay). The `Makefile` and
+  `Kconfig` already in the trimmed tree were **byte-identical** to
+  upstream — the composite-object build machinery
+  (`saradc-$(CONFIG_POLL_ADC) += hc_query_adc.o`) was already present
+  and just needed the sources + config.
+- **No ADC uapi header exists or is needed.** `/dev/queryadc0`'s entire
+  interface is `read()` → one byte. The register base isn't in the DTS
+  either — the driver uses `ADCCTRL`, a linker-provided symbol already
+  declared in our `kernel/ld.h`, cast onto `saradc_1512_reg_t`. So the
+  port needed nothing beyond those 3 files.
+- **Config**: `configs/sf2000_min_defconfig` — `CONFIG_SAR_ADC=y` (was
+  `# not set`; it only gates whether the saradc Kconfig options are
+  settable) + `CONFIG_POLL_ADC=y` (compiles `hc_query_adc.o` into the
+  composite). `KEY_ADC`/`TOUCH_ADC` left off.
+- **DTS**: `queryadc0` node `status` disabled → `okay`.
+- **The driver reads one channel's `sar_dout`** (8-bit). It doesn't set
+  `sar_inpsel_core`, so it reads the default input channel. Open
+  assumption: the SF2000's button ladder is on that default channel. If
+  the log shows a dead-flat baseline no matter what's pressed, the
+  buttons are on a different channel and the driver needs an `inpsel`
+  tweak (or the `KEY_ADC` driver, which handles channel selection).
+- **avinput input leg rewritten**: opens `/dev/queryadc0`, captures the
+  resting `sar_dout` as baseline over ~200 ms, then reads one byte per
+  audio batch (~23 ms) with debounce (a value staying >3 LSB from the
+  last committed value for 2 consecutive reads commits as a new state).
+  Each new state logs its raw value and delta-from-baseline; moving away
+  from baseline counts as a press (advances the tone, and *is* the
+  button→voltage datum), returning is a release. Heartbeat now also logs
+  `adc_now`/`adc_base`.
+
+Boot-hang watch: the query driver's module init writes SAR-ADC
+registers (`hc_1512_adc_reg_init`). This is the vendor's shipped
+`POLL_ADC` configuration verbatim, so it should be safe, but if the LED
+never even reaches its first blink, suspect an init-order/clock-gate
+fault at boot and check whether the clk-init module runs first.
+
+Deliverable of the run: pressing each button in a known order (d-pad
+U/D/L/R, A/B/X/Y, L/R, Start/Select, then work the stick) turns the log
+into the button→voltage map that feeds the eventual `KEY_ADC` evdev
+path.
 
 ## Open questions
 

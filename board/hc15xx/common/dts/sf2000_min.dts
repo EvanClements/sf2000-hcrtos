@@ -391,7 +391,7 @@ hcrtos {
 
 	queryadc0 {
 		devpath = "/dev/queryadc0";
-		status = "disabled";
+		status = "okay";  /* enabled for SAR-ADC button/voltage discovery -- avinput_test reads raw sar_dout here */
 	};
 
 	mmc {

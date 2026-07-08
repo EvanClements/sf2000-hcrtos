@@ -12,20 +12,23 @@
  * over sine deliberately: integer-only math (no libm), and unambiguous
  * "the audio path works" evidence when heard.
  *
- * Input, round 2: the first hardware run found /dev/input/event0 does
- * not exist in this trimmed build (ENOENT) -- CONFIG_DRV_GPIO_KEY is
- * off, its driver source isn't even in the trimmed tree, and the DTS
- * has no key node (IR and ADC nodes are status="disabled"). Nothing
- * registers an input device. But the pad's buttons are just GPIOs and
- * this is a monolithic image: poll them directly with gpio_get_input().
- * The button->pinpad map is undocumented anywhere public, so this test
- * DISCOVERS it empirically: read-only scan of all 128 pinpads (reading
- * is non-destructive -- no gpio_configure() calls, which are what could
- * disturb LCD/SD lines), baseline-capture at startup to mask noisy/
- * active pads, then log every stable level change with the pad name.
- * The resulting button->pad map is a deliverable of this test.
- * (The evdev attempt is kept, non-fatally: if a future config enables a
- * real input driver, the log will say so and use it.)
+ * Input, round 3: rounds 1-2 established there is NO GPIO/evdev button
+ * path in this build, and a 128-pad GPIO scan saw zero transitions
+ * across a full button sweep + two thumbstick rotations. The buttons
+ * are a SAR-ADC resistor ladder (DTS adc node "voltage when no key
+ * pressed", com_api.c's STANDBY_SET_WAKEUP_BY_SARADC "sacadc key").
+ * This round enables the vendor SAR-ADC query driver
+ * (CONFIG_SAR_ADC + CONFIG_POLL_ADC, sources ported from the full SDK
+ * into components/kernel/source/drivers/saradc/, queryadc0 DTS node
+ * flipped to okay) and reads /dev/queryadc0 -- a read() returns one
+ * byte, the raw 8-bit sar_dout of the SAR-ADC's selected channel.
+ * The SF2000's per-button voltages are recorded nowhere (the only
+ * sf2000 DTS in the SDK has an empty adc node), so this test DISCOVERS
+ * them: capture the resting value at startup, then log every stable new
+ * value with its delta from baseline. Pressing each button in a known
+ * order turns the log into the button->voltage map -- the deliverable
+ * that later feeds the CONFIG_KEY_ADC evdev path. (The evdev open is
+ * kept, non-fatal, in case a future config registers event0.)
  *
  * The two are cross-wired for self-evident verification without pulling
  * the SD card: each button PRESS advances the tone through a small
@@ -192,65 +195,50 @@ void avinput_test_run(void)
 
     led_blink(2, 200, 200);
 
-    /* ---- input leg: evdev if it exists, else GPIO scan ---- */
+    /* ---- input leg: SAR-ADC via /dev/queryadc0 (evdev kept, non-fatal) ---- */
 
-    /* Round 1 hardware result: ENOENT -- no input driver registers
-     * event0 in this build. Non-fatal now (round 1's fail() here killed
-     * the run before the first audio batch, so the silence proved
-     * nothing about audio). */
+    /* Kept from rounds 1-2, still expected to ENOENT -- harmless, and a
+     * future CONFIG_KEY_ADC build would make it real. */
     int kfd = open("/dev/input/event0", O_RDONLY);
     if (kfd < 0) {
-        snprintf(buf, sizeof(buf),
-                 "open(/dev/input/event0) failed errno=%d -- falling back to GPIO scan", errno);
+        snprintf(buf, sizeof(buf), "open(/dev/input/event0) failed errno=%d (expected)", errno);
         tlog(buf);
     } else {
         tlog("open(/dev/input/event0) OK");
     }
 
     /*
-     * GPIO scan baseline: sample every pinpad (read-only; no
-     * gpio_configure calls) repeatedly, mask out pads that fluctuate on
-     * their own (active bus lines: LCD, SD, I2S, ...) plus the pads
-     * setUpPins() actively drives (the LED one would otherwise
-     * self-trigger every time we blink it). What survives is the set of
-     * stable pads worth watching -- pressed buttons will flip one of
-     * them away from its baseline level.
+     * SAR-ADC: /dev/queryadc0 read() returns one byte = raw sar_dout of
+     * the selected channel (see hc_15xx_query_adc.c). Debounce/noise
+     * tolerance below is in raw-8-bit LSBs.
      */
-    static uint8_t gpio_base[PINPAD_MAX];   /* baseline level per pad */
-    static uint8_t gpio_mask[PINPAD_MAX];   /* 1 = watch this pad */
-    static uint8_t gpio_last[PINPAD_MAX];   /* last stable level seen */
-    static uint8_t gpio_flips[PINPAD_MAX];  /* transition counter for late noise masking */
-    static const char bank_names[4] = { 'L', 'B', 'R', 'T' };
+#define ADC_NOISE       3   /* readings within this of a value are "the same" */
+#define ADC_STABLE      2   /* consecutive equal reads to commit a new value */
 
-    for (int p = 0; p < PINPAD_MAX; p++) {
-        gpio_mask[p] = 1;
-        gpio_base[p] = (gpio_get_input(p) > 0) ? 1 : 0;
-    }
-    /* Pads this test / setUpPins() drives: never watch. */
-    gpio_mask[PINPAD_L00] = 0; /* charging LED (we blink it) */
-    gpio_mask[PINPAD_R05] = 0; /* AV/LCD switch */
-    gpio_mask[PINPAD_R07] = 0; /* speaker enable */
-    gpio_mask[PINPAD_T07] = 0; /* speaker fix */
-
-    int masked = 4;
-    for (int round = 0; round < 20; round++) {
-        usleep(10 * 1000);
-        for (int p = 0; p < PINPAD_MAX; p++) {
-            if (!gpio_mask[p]) {
-                continue;
+    int adcfd = open("/dev/queryadc0", O_RDONLY);
+    uint8_t adc_baseline = 0;
+    uint8_t adc_stable = 0;   /* last committed value */
+    uint8_t adc_cand = 0;     /* candidate value being confirmed */
+    int adc_cand_count = 0;
+    if (adcfd < 0) {
+        snprintf(buf, sizeof(buf),
+                 "open(/dev/queryadc0) FAILED errno=%d -- SAR-ADC driver not registered?", errno);
+        tlog(buf);
+    } else {
+        /* Baseline: the resting (no-button) value. Sample repeatedly for
+         * ~200 ms and take the last read (buttons are up at startup). */
+        uint8_t v = 0;
+        for (int i = 0; i < 20; i++) {
+            unsigned char b = 0;
+            if (read(adcfd, &b, 1) == 1) {
+                v = b;
             }
-            uint8_t lvl = (gpio_get_input(p) > 0) ? 1 : 0;
-            if (lvl != gpio_base[p]) {
-                gpio_mask[p] = 0; /* fluctuates on its own -- not a button at rest */
-                masked++;
-            }
+            usleep(10 * 1000);
         }
+        adc_baseline = adc_stable = adc_cand = v;
+        snprintf(buf, sizeof(buf), "queryadc0 OK: resting sar_dout baseline = %u", (unsigned)adc_baseline);
+        tlog(buf);
     }
-    memcpy(gpio_last, gpio_base, sizeof(gpio_last));
-    snprintf(buf, sizeof(buf),
-             "gpio scan baseline done: watching %d of %d pads (%d masked as noisy/driven)",
-             PINPAD_MAX - masked, PINPAD_MAX, masked);
-    tlog(buf);
 
     led_blink(3, 200, 200);
 
@@ -356,47 +344,52 @@ void avinput_test_run(void)
             }
         }
 
-        /* GPIO scan: one pass over the watched pads per audio batch
-         * (~23 ms -- comfortably faster than a human button press).
-         * A level change away from baseline = press; back = release.
-         * Both are logged with the pad's bank name, building the
-         * button->pad map empirically. */
-        for (int p = 0; p < PINPAD_MAX; p++) {
-            if (!gpio_mask[p]) {
-                continue;
-            }
-            uint8_t lvl = (gpio_get_input(p) > 0) ? 1 : 0;
-            if (lvl == gpio_last[p]) {
-                continue;
-            }
-            gpio_last[p] = lvl;
-            /* A pad fluctuating slower than the 200 ms baseline window
-             * would survive the startup mask and spam the log (each line
-             * costs an SD fsync, which would also starve the audio
-             * ring). No real button gets pressed 100+ times in a run. */
-            if (++gpio_flips[p] > 100) {
-                gpio_mask[p] = 0;
-                snprintf(buf, sizeof(buf), "gpio: pad %c%02d masked late (noisy: >100 transitions)",
-                         bank_names[(p >> 5) & 3], p & 31);
-                tlog(buf);
-                continue;
-            }
-            bool is_press = (lvl != gpio_base[p]);
-            snprintf(buf, sizeof(buf), "gpio: pad %c%02d (%d) %d->%d [%s]",
-                     bank_names[(p >> 5) & 3], p & 31, p,
-                     lvl ? 0 : 1, lvl, is_press ? "press" : "release");
-            tlog(buf);
-
-            if (is_press) {
-                presses++;
-                freq_idx = (freq_idx + 1) % num_freqs;
-                half_period = TONE_RATE / (freqs[freq_idx] * 2);
-                snprintf(buf, sizeof(buf),
-                         "press #%lu (pad %c%02d) -> tone %s (%u Hz)",
-                         (unsigned long)presses,
-                         bank_names[(p >> 5) & 3], p & 31,
-                         freq_names[freq_idx], (unsigned)freqs[freq_idx]);
-                tlog(buf);
+        /* SAR-ADC: read one raw sar_dout byte per audio batch (~23 ms)
+         * and debounce. A value that stays >ADC_NOISE away from the last
+         * committed value for ADC_STABLE consecutive reads is a new
+         * state: log it with its delta from the resting baseline. Moving
+         * away from baseline = a press (advances the tone, and its value
+         * is the button->voltage datum); returning to baseline = release. */
+        if (adcfd >= 0) {
+            unsigned char b = 0;
+            if (read(adcfd, &b, 1) == 1) {
+                uint8_t v = b;
+                int d_stable = (int)v - (int)adc_stable;
+                if (d_stable < 0) d_stable = -d_stable;
+                if (d_stable > ADC_NOISE) {
+                    int d_cand = (int)v - (int)adc_cand;
+                    if (d_cand < 0) d_cand = -d_cand;
+                    if (d_cand <= ADC_NOISE) {
+                        adc_cand_count++;
+                    } else {
+                        adc_cand = v;
+                        adc_cand_count = 1;
+                    }
+                    if (adc_cand_count >= ADC_STABLE) {
+                        adc_stable = v;
+                        adc_cand_count = 0;
+                        int d_base = (int)v - (int)adc_baseline;
+                        int ad_base = d_base < 0 ? -d_base : d_base;
+                        bool is_press = (ad_base > ADC_NOISE);
+                        if (is_press) {
+                            presses++;
+                            freq_idx = (freq_idx + 1) % num_freqs;
+                            half_period = TONE_RATE / (freqs[freq_idx] * 2);
+                            snprintf(buf, sizeof(buf),
+                                     "adc: value=%u (baseline%+d) PRESS #%lu -> tone %s (%u Hz)",
+                                     (unsigned)v, d_base, (unsigned long)presses,
+                                     freq_names[freq_idx], (unsigned)freqs[freq_idx]);
+                        } else {
+                            snprintf(buf, sizeof(buf),
+                                     "adc: value=%u (baseline%+d) RELEASE", (unsigned)v, d_base);
+                        }
+                        tlog(buf);
+                    }
+                } else {
+                    /* settled back near the committed value */
+                    adc_cand = adc_stable;
+                    adc_cand_count = 0;
+                }
             }
         }
 
@@ -406,9 +399,10 @@ void avinput_test_run(void)
             errno = 0;
             int dret = ioctl(afd, AUDSINK_IOCTL_DELAY, &delay);
             snprintf(buf, sizeof(buf),
-                     "heartbeat: batch=%lu presses=%lu tone=%s delay_ret=%d buffered_frames=%lu",
+                     "heartbeat: batch=%lu presses=%lu tone=%s adc_now=%u adc_base=%u delay_ret=%d buffered_frames=%lu",
                      (unsigned long)batch, (unsigned long)presses,
-                     freq_names[freq_idx], dret, (unsigned long)delay);
+                     freq_names[freq_idx], (unsigned)adc_stable, (unsigned)adc_baseline,
+                     dret, (unsigned long)delay);
             tlog(buf);
         }
     }
