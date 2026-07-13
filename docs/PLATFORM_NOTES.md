@@ -18,16 +18,18 @@ bottom. Maintain this file per `.claude/skills/project-docs/SKILL.md`.
 **All three shim legs (video, audio, input) are now proven on hardware.**
 The next milestone is integration, not discovery.
 
+- ✅ Done: the shift-register scan is packaged as the reusable
+  **`sf2000_input`** module (`sf2000_input.{c,h}` in the app) — a ~60 Hz
+  detached poll thread with per-bit debounce, exposing held-mask and
+  edge-consume accessors (see Working recipes). The threading/debounce
+  wrapper is **pending on-hardware confirmation** (the mechanism it wraps
+  is already confirmed); `avinput_test.c` now drives it as its exercise.
 - Next steps (pick one — see Open questions for the trade-offs):
-  1. Wrap `shifter_scan()` in a ~60 Hz poll thread exposing a debounced
-     button bitmask to app code (the input API a libretro shim consumes).
-  2. Resolve the **49 Hz panel vs ~60 fps core** timing question (Open
+  1. Resolve the **49 Hz panel vs ~60 fps core** timing question (Open
      question 1) — the one remaining unknown blocking a real core.
-  3. Begin libretro core integration proper (static-linked core →
-     `retro_run()` → fb0/audsink/shifter), following prior art's
+  2. Begin libretro core integration proper (static-linked core →
+     `retro_run()` → fb0/audsink/`sf2000_input`), following prior art's
      `apps-sf2000` build structure (Reference).
-- Diagnostic `avinput_test.c` has served its purpose; keep it as the
-  input reference until the poll-thread module replaces it.
 
 ## Hardware facts (all confirmed on device unless noted)
 
@@ -126,9 +128,19 @@ shift register, two bit-banged pads (`hcuapi/gpio.h`). Per scan:
 
 Bit map: 0 R, 1 Y, 2 X, 3 L, 4 A, 5 B, 6 SELECT, 7 START, 8 UP, 9 DOWN,
 10 LEFT, 11 RIGHT. Thumbstick shares bits 8–11 (see Hardware facts).
-Scanning at audio-batch rate (~43 Hz) is plenty; a real driver should
-poll ~60 Hz and debounce. Alternate pads if a future unit differs:
-X60 uses PL=`PINPAD_L25`; `PINPAD_L26` is a documented second shifter.
+Alternate pads if a future unit differs: X60 uses PL=`PINPAD_L25`;
+`PINPAD_L26` is a documented second shifter.
+
+Packaged as the **`sf2000_input`** module (`sf2000_input.{c,h}`): a
+detached ~60 Hz poll thread owns the scan and debounces per-bit
+(`DEBOUNCE_SAMPLES` consecutive polls to commit a change). API:
+`sf2000_input_start()` (idempotent, spawns the thread),
+`sf2000_input_state()` (current debounced held mask),
+`sf2000_input_fetch_pressed()`/`_released()` (rising/falling edges since
+last call, cleared on read), `sf2000_input_name(bit)`. State is behind a
+`pthread_mutex` (the port lazily inits `PTHREAD_MUTEX_INITIALIZER` on
+first lock). A libretro shim polls `sf2000_input_state()` per frame and
+maps bits to `RETRO_DEVICE_ID_JOYPAD_*`.
 
 ### Codebase gotchas (each cost a hardware round — do not relearn)
 
@@ -342,3 +354,6 @@ options and Open questions for the remaining unknowns (chiefly the
   clean per-button edges, full 12-bit map (bit0 R … bit11 RIGHT), and
   thumbstick shown to be digital + ganged to direction bits 8–11.
   Input leg solved; all three shim legs now proven.
+- `sf2000_input` module (no flash yet): scan packaged into a debounced
+  ~60 Hz poll-thread with held-mask + edge API; `avinput_test.c`
+  refactored to consume it. Pending on-hardware confirmation.
