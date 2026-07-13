@@ -11,7 +11,7 @@ the files actually needed to build the `sf2000_min` target.
 
 ## Project status
 
-The SF2000 has no UART, so every platform capability below was proven by
+The SF2000 has no UART, so every platform capability below was verified by
 flashing a diagnostic image and reading back an SD-card log
 (`docs/PLATFORM_NOTES.md` has the full technical record):
 
@@ -19,7 +19,51 @@ flashing a diagnostic image and reading back an SD-card log
 |---|---|---|
 | Video out | ✅ working | `/dev/fb0`, 320×240 RGB565, double-buffered, vsync-paced, steady 49 fps |
 | Audio out | ✅ working | `/dev/audsink`, S16LE stereo 44.1 kHz push with `poll(POLLOUT)` backpressure |
-| Input | 🔄 in progress | buttons are a SAR-ADC resistor ladder (not GPIOs); driver bring-up underway |
+| Input | ✅ working | 12-button parallel-load shift register, bit-banged on `PINPAD_L23`/`PINPAD_L24` |
+
+All three subsystems a libretro frontend needs — framebuffer video, PCM
+audio, and buttons — are confirmed on hardware. The remaining work is
+integration (wiring a core's `retro_run()` to these paths) and the panel
+refresh-rate question noted below, not further hardware discovery.
+
+## Hardware notes
+
+Findings from the diagnostic rounds. `docs/PLATFORM_NOTES.md` carries the
+exact ioctl sequences, register fields, and evidence class for each.
+
+- **SoC / image**: HiChip HC15xx (B210), MIPS32r1. The firmware is a
+  single monolithic FreeRTOS image — app and kernel share one address
+  space, so app code can call kernel/blob functions directly (verify the
+  symbol is exported first). Cache coherency is manual: `cache_flush()` /
+  `cache_invalidate()` after CPU writes, before hardware reads.
+- **Panel**: ST7789V2, native 320×240 RGB565. Real refresh measured at
+  **≈49 Hz** (vsync-locked flip loop, 49.0–49.2 fps), not 60 Hz — a core
+  targeting 60 fps needs a pacing decision (drive the panel faster via
+  `DIS_SET_LCD_PARAM`/DTS timing, free-run + triple buffer, or drop frames).
+- **Video**: `/dev/fb0`, RGB565 selected by `green.length == 6`. Double
+  buffering via `yres_virtual = 2*yres` + `FBIOPAN_DISPLAY`;
+  `FBIO_WAITFORVSYNC` genuinely blocks and paces the loop.
+- **Audio**: `/dev/audsink` PCM push, S16LE stereo 44.1 kHz,
+  `AVSYNC_TYPE_FREERUN`, `poll(POLLOUT)` for backpressure. The unit has a
+  single speaker; `AUDSINK_IOCTL_SETDUPLICATE(MONO)` downmixes in the
+  driver so panned audio isn't lost. (`AUDSINK_IOCTL_SET_VOLUME` returns
+  EFAULT in both call forms — unresolved; default volume is audible and
+  the hardware volume wheel works.)
+- **Buttons**: a 12-bit 74HC165-style parallel-load shift register, not
+  wired GPIOs (a passive GPIO scan sees nothing). Read by bit-banging two
+  pads — `PINPAD_L23` = parallel-load then serial-out, `PINPAD_L24` =
+  clock — active-low. Bit → button: `0 R, 1 Y, 2 X, 3 L, 4 A, 5 B,
+  6 SELECT, 7 START, 8 UP, 9 DOWN, 10 LEFT, 11 RIGHT`.
+- **Thumbstick**: digital, ganged to the direction bits (8–11), diagonals
+  included. Not analog, no separate shifter — indistinguishable from the
+  d-pad in software.
+- **Volume wheel**: analog, attenuates speaker output directly; works with
+  no code.
+- **No UART**: diagnostics report via on-screen/audible behavior, charging-
+  LED blink codes (`PINPAD_L00`, low = on), and an fsync'd log on the SD
+  card. Test images live in `apps-sf2000/source/sf2000_app/` and are picked
+  by the `#define RUN_*_TEST` block in `main_sf2000.c` (all zero = stock
+  boot).
 
 ## What this is
 
@@ -44,16 +88,19 @@ content, different bytes).
 
 - **`components/applications/apps-sf2000/source/sf2000_app/`**: hardware
   diagnostics added alongside the stock app — `fb0_test.c` (framebuffer
-  video), `avinput_test.c` (audio + input discovery), `vidsink_test.c`
-  (parked). Selected via the `#define RUN_*_TEST` block at the top of
-  `main_sf2000.c`; all zeros restores stock boot behavior.
-- **`components/kernel/source/drivers/saradc/hc_15xx_query_adc.c`**: the
-  query-ADC driver is reworked for free-running conversion with a
-  per-read `sar_int_st` handshake, so reads of `/dev/queryadc0` return
-  fresh samples instead of the power-on latch (input bring-up).
-- **`board/hc15xx/common/dts/sf2000_min.dts`** and
-  **`configs/sf2000_min_defconfig`**: `queryadc0` enabled
-  (`CONFIG_SAR_ADC`, `CONFIG_POLL_ADC`) for the same.
+  video), `avinput_test.c` (audio + shift-register button input),
+  `vidsink_test.c` (parked). Selected via the `#define RUN_*_TEST` block
+  at the top of `main_sf2000.c`; all zeros restores stock boot behavior.
+  The working button input is pure app-side GPIO bit-banging — no kernel
+  or DTS change required.
+- **`components/kernel/source/drivers/saradc/hc_15xx_query_adc.c`**,
+  **`board/hc15xx/common/dts/sf2000_min.dts`**,
+  **`configs/sf2000_min_defconfig`**: a SAR-ADC query driver
+  (`/dev/queryadc0`, `CONFIG_SAR_ADC` + `CONFIG_POLL_ADC`) from an earlier
+  input hypothesis — superseded by the shift-register finding above. Left
+  in-tree but inert (nothing opens the device); retained in case the ADC
+  is later useful for what it actually senses (battery level is the likely
+  candidate, unverified).
 - **`components/dtc/dtc.mk`**: added `-Wno-discarded-qualifiers -Wno-error` to
   the host `dtc` build flags. Modern glibc's `memchr`/`strrchr`/`basename`
   prototypes trigger `-Wdiscarded-qualifiers`, which dtc's Makefile promotes to
