@@ -12,24 +12,17 @@
  * over sine deliberately: integer-only math (no libm), and unambiguous
  * "the audio path works" evidence when heard.
  *
- * Input: the buttons are a parallel-load shift register (74HC165-style),
- * NOT GPIOs and NOT the SAR-ADC ladder earlier rounds chased. This is
- * read from prior art -- Osaka's working RetroArch-on-hcrtos port
- * (github.com/bnister, input/drivers_joypad/sf2000_joypad.c) -- and this
- * round confirms it on our unit. Rounds 1-2's passive 128-pad GPIO scan
- * saw nothing precisely because a shift register's outputs are invisible
- * unless you actively latch and clock them:
- *   - CLK = PINPAD_L24 (shared; the register shifts on a 1->0 edge)
- *   - PL  = PINPAD_L23 (pulse low to parallel-load the 12 button states,
- *           then switch the SAME pad to input -- it carries serial out)
- * Per scan: PL low, wait, PL->input, then read 12 bits, pulsing CLK
- * between bits. On the wire 0=pressed (active-low); we flip so 1=pressed.
- * Bit order is fixed by wiring: R,Y,X,L,A,B,SELECT,START,UP,DOWN,LEFT,
- * RIGHT (btn_names[]). The test scans once per audio batch (~23 ms) and
- * reports the raw 12-bit mask, so the log is self-describing even if the
- * bit order differs on this unit. If the mask tracks presses, input is
- * solved; if every bit is stuck, the pin choice is wrong (the X60 sibling
- * uses PINPAD_L25 for PL; PINPAD_L26 is a documented second shifter).
+ * Input: driven entirely through the reusable sf2000_input module
+ * (sf2000_input.c) now that the shift-register button mechanism is
+ * confirmed on hardware. That module runs a ~60 Hz background poll thread
+ * that scans the 12-button 74HC165-style shift register (CLK=PINPAD_L24,
+ * PL=PINPAD_L23, active-low) and debounces it. This test just consumes its
+ * API: sf2000_input_fetch_pressed()/_released() for edge events (logged),
+ * and sf2000_input_state() for the current held mask (heartbeat). So this
+ * doubles as the module's on-hardware exercise -- if presses still step the
+ * tone and the log shows clean edges, the module works. Bit -> button map
+ * (bit0 R ... bit11 RIGHT) and the thumbstick-is-the-d-pad finding are
+ * recorded in docs/PLATFORM_NOTES.md.
  *
  * The two are cross-wired for self-evident verification without pulling
  * the SD card: each button PRESS advances the tone through a small
@@ -65,10 +58,11 @@
 #include <hcuapi/snd.h>
 #include <hcuapi/avsync.h>
 #include <hcuapi/codec_id.h>
-#include <hcuapi/gpio.h>
+#include <hcuapi/gpio.h>    /* LED on PINPAD_L00 */
 #include <hcuapi/pinpad.h>
 
 #include "avinput_test.h"
+#include "sf2000_input.h"
 
 #define LOG_PATH        "media/mmcblk0p2/avinput_test.log"
 
@@ -115,48 +109,6 @@ static void fail(const char *step, int err)
     while (1) {
         led_blink(1, 100, 100);
     }
-}
-
-/*
- * Parallel-load shift-register button scan (see file header). Pin choices
- * are #defines so probing the X60 variant / the second shifter is a
- * one-line change. KEY_NUM_BITS bits are clocked out into a mask where
- * bit i (1 = pressed) is button btn_names[i].
- */
-#define KEY_CLK_PIN     PINPAD_L24  /* shift clock (shared); shifts on 1->0 */
-#define KEY_PL_PIN      PINPAD_L23  /* parallel-load + serial-out (X60: L25) */
-#define KEY_NUM_BITS    12
-
-static const char *const btn_names[KEY_NUM_BITS] = {
-    "R", "Y", "X", "L", "A", "B",
-    "SELECT", "START", "UP", "DOWN", "LEFT", "RIGHT"
-};
-
-static uint16_t shifter_scan(void)
-{
-    uint16_t mask = 0;
-
-    /* Latch the current button states into the register. CLK is shared,
-     * so (re)assert it here every scan rather than trusting prior state. */
-    gpio_configure(KEY_CLK_PIN, GPIO_DIR_OUTPUT);
-    gpio_set_output(KEY_CLK_PIN, 1);        /* idle high */
-    gpio_configure(KEY_PL_PIN, GPIO_DIR_OUTPUT);
-    gpio_set_output(KEY_PL_PIN, 0);         /* parallel load */
-    usleep(4);
-
-    /* The same pad now carries the register's serial output. */
-    gpio_configure(KEY_PL_PIN, GPIO_DIR_INPUT);
-
-    for (int i = 0; i < KEY_NUM_BITS; i++) {
-        /* active-low on the wire: 0 = pressed. Flip so 1 = pressed. */
-        int pressed = 1 ^ (gpio_get_input(KEY_PL_PIN) & 1);
-        mask |= (uint16_t)pressed << i;
-        gpio_set_output(KEY_CLK_PIN, 0);    /* 1->0 shifts the next bit in */
-        usleep(2);
-        gpio_set_output(KEY_CLK_PIN, 1);
-    }
-
-    return mask;
 }
 
 void avinput_test_run(void)
@@ -237,20 +189,20 @@ void avinput_test_run(void)
 
     led_blink(2, 200, 200);
 
-    /* ---- input leg: parallel-load shift register scan ---- */
+    /* ---- input leg: sf2000_input module (background poll thread) ---- */
 
-    /* Establish the idle state and capture a resting scan. With no button
-     * held, a working shifter reads 0x000 (all released). 0xFFF (all bits
-     * "pressed") or a frozen non-zero pattern means the serial line isn't
-     * being read correctly -- likely the wrong PL/CLK pad (see header). */
-    gpio_configure(KEY_CLK_PIN, GPIO_DIR_OUTPUT);
-    gpio_set_output(KEY_CLK_PIN, 1);
-
-    uint16_t rest_mask = shifter_scan();
-    snprintf(buf, sizeof(buf),
-             "shifter: CLK=L24 PL=L23, %d bits, active-low; resting mask=0x%03x (expect 0x000)",
-             KEY_NUM_BITS, rest_mask);
-    tlog(buf);
+    if (sf2000_input_start() != 0) {
+        /* Non-fatal: the audio leg stays testable. */
+        tlog("sf2000_input_start() FAILED -- input unavailable this run");
+    } else {
+        /* Let the poll thread settle a few cycles, then read the resting
+         * mask. A working shifter with no button held reads 0x000. */
+        usleep(80 * 1000);
+        snprintf(buf, sizeof(buf),
+                 "sf2000_input started; resting mask=0x%03x (expect 0x000)",
+                 sf2000_input_state());
+        tlog(buf);
+    }
 
     led_blink(3, 200, 200);
 
@@ -273,14 +225,9 @@ void avinput_test_run(void)
     uint32_t batch = 0;
     uint32_t presses = 0;
 
-    /* Input edge state + per-heartbeat diagnostics. mask_or ORs every
-     * scan since the last heartbeat (which bits were ever pressed);
-     * hb_changes counts scans where the mask changed. changes>0 with
-     * isolated bits in mask_or = the shifter tracks presses; changes==0
-     * with mask stuck at 0x000 or 0xFFF = wrong pin / no signal. */
-    uint16_t prev_mask = rest_mask;
+    /* Per-heartbeat diagnostic: OR of the held mask across the interval
+     * (which buttons were down at all since the last heartbeat). */
     uint16_t mask_or = 0;
-    unsigned long hb_changes = 0;
 
     while (1) {
         /* Generate one interleaved stereo S16 batch. */
@@ -335,39 +282,33 @@ void avinput_test_run(void)
 
         led_set(true); /* solid: loop alive */
 
-        /* Scan the shift register once per audio batch (~23 ms); the audio
-         * ring's backpressure paces this loop. Detect edges against the
-         * previous scan: a newly-set bit is a press (advances the tone and
-         * is the button-identity datum), a newly-cleared bit is a release.
-         * No debounce -- raw edges keep the mechanism test unconfounded;
-         * mechanical bounce shows up as extra edges, which is itself signal. */
-        uint16_t mask    = shifter_scan();
-        uint16_t rising  = (uint16_t)(mask & ~prev_mask);
-        uint16_t falling = (uint16_t)(~mask & prev_mask);
+        /* Consume debounced edges from the input module (its poll thread
+         * runs independently of the audio ring's ~23 ms pacing here). A
+         * rising edge is a press -- advances the tone; a falling edge is a
+         * release. Both are logged with the button name and current mask. */
+        uint16_t pressed  = sf2000_input_fetch_pressed();
+        uint16_t released = sf2000_input_fetch_released();
+        uint16_t mask     = sf2000_input_state();
 
         mask_or |= mask;
-        if (mask != prev_mask) {
-            hb_changes++;
-        }
 
-        for (int i = 0; i < KEY_NUM_BITS; i++) {
-            if (rising & (1u << i)) {
+        for (int i = 0; i < SF2000_BTN_COUNT; i++) {
+            if (pressed & (1u << i)) {
                 presses++;
                 freq_idx = (freq_idx + 1) % num_freqs;
                 half_period = TONE_RATE / (freqs[freq_idx] * 2);
                 snprintf(buf, sizeof(buf),
-                         "press #%lu bit%d=%s mask=0x%03x -> tone %s (%u Hz)",
-                         (unsigned long)presses, i, btn_names[i], mask,
+                         "press #%lu %s mask=0x%03x -> tone %s (%u Hz)",
+                         (unsigned long)presses, sf2000_input_name(i), mask,
                          freq_names[freq_idx], (unsigned)freqs[freq_idx]);
                 tlog(buf);
             }
-            if (falling & (1u << i)) {
+            if (released & (1u << i)) {
                 snprintf(buf, sizeof(buf),
-                         "release bit%d=%s mask=0x%03x", i, btn_names[i], mask);
+                         "release %s mask=0x%03x", sf2000_input_name(i), mask);
                 tlog(buf);
             }
         }
-        prev_mask = mask;
 
         batch++;
         if ((batch % 256) == 0) {
@@ -375,13 +316,12 @@ void avinput_test_run(void)
             errno = 0;
             int dret = ioctl(afd, AUDSINK_IOCTL_DELAY, &delay);
             snprintf(buf, sizeof(buf),
-                     "heartbeat: batch=%lu presses=%lu tone=%s mask_now=0x%03x mask_or=0x%03x changes=%lu delay_ret=%d buffered_frames=%lu",
+                     "heartbeat: batch=%lu presses=%lu tone=%s mask_now=0x%03x mask_or=0x%03x delay_ret=%d buffered_frames=%lu",
                      (unsigned long)batch, (unsigned long)presses,
-                     freq_names[freq_idx], prev_mask, mask_or, hb_changes,
+                     freq_names[freq_idx], sf2000_input_state(), mask_or,
                      dret, (unsigned long)delay);
             tlog(buf);
             mask_or = 0;
-            hb_changes = 0;
         }
     }
 }

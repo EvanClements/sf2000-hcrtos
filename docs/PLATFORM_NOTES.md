@@ -13,28 +13,23 @@ bottom. Maintain this file per `.claude/skills/project-docs/SKILL.md`.
 |---|---|---|
 | Video out | ✅ confirmed on hardware | `/dev/fb0`, 320×240 RGB565, double-buffered, vsync-paced, steady 49 fps |
 | Audio out | ✅ confirmed on hardware | `/dev/audsink`, S16LE stereo 44.1 kHz push + `poll(POLLOUT)` backpressure |
-| Input | 🔄 in progress | GPIO-driven parallel-load shift register (prior art, see Active investigation); next flash tests it |
+| Input | ✅ confirmed on hardware | 12-button parallel-load shift register scan (CLK=`PINPAD_L24`, PL=`PINPAD_L23`); full bit map + thumbstick behavior known |
 
-- Active test: `avinput_test.c` (selector `RUN_AVINPUT_TEST` in
-  `main_sf2000.c`), **input leg now reworked to the shift-register scan**
-  (`shifter_scan()`, CLK=`PINPAD_L24`, PL=`PINPAD_L23`, 12 bits
-  active-low; SAR-ADC path parked, see Dead ends). Ready to flash.
-  Decision tree from the log:
-  - Per-press `press #n bit<i>=<NAME> mask=0x0??` lines appear, one bit
-    at a time, tone steps → **input solved**; record which physical
-    button drives which bit (the `btn_names[]` order is prior-art's
-    wiring, may differ on our unit).
-  - Heartbeat `changes>0` but `mask_or` shows multiple/garbled bits per
-    single press → shifter runs but bit alignment/timing is off; adjust
-    `usleep`/bit-order.
-  - Heartbeat `changes=0` with `mask_now=0x000` (or `0xfff`) and resting
-    `mask=0x000`/`0xfff` → no serial signal; wrong pad. Try PL=
-    `PINPAD_L25` (X60 wiring) then `PINPAD_L26` (second shifter), one per
-    flash — change `KEY_PL_PIN`.
-- After input works: wrap the scan in a poll thread (or small input
-  driver) exposing a pressed-bitmask to the app; no evdev needed.
-- Remaining known risk for a real shim: panel refresh is ~49 Hz but
-  retro cores target ~60 fps (see Open questions).
+**All three shim legs (video, audio, input) are now proven on hardware.**
+The next milestone is integration, not discovery.
+
+- ✅ Done: the shift-register scan is packaged as the reusable
+  **`sf2000_input`** module (`sf2000_input.{c,h}` in the app) — a ~60 Hz
+  detached poll thread with per-bit debounce, exposing held-mask and
+  edge-consume accessors (see Working recipes). The threading/debounce
+  wrapper is **pending on-hardware confirmation** (the mechanism it wraps
+  is already confirmed); `avinput_test.c` now drives it as its exercise.
+- Next steps (pick one — see Open questions for the trade-offs):
+  1. Resolve the **49 Hz panel vs ~60 fps core** timing question (Open
+     question 1) — the one remaining unknown blocking a real core.
+  2. Begin libretro core integration proper (static-linked core →
+     `retro_run()` → fb0/audsink/`sf2000_input`), following prior art's
+     `apps-sf2000` build structure (Reference).
 
 ## Hardware facts (all confirmed on device unless noted)
 
@@ -49,12 +44,21 @@ bottom. Maintain this file per `.claude/skills/project-docs/SKILL.md`.
 - fb0 boot config is already 320×240 RGB565 (`r5/g6/b5`);
   `line_length = 640` (= 320×2, no row padding); `smem_len ≈ 10.4 MB`
   (~30 full frames); physical `smem_start` mapped kseg0/cached.
-- Buttons are **not directly-wired GPIOs**: a passive 128-pad GPIO scan
-  saw zero transitions during a full button sweep (measured). Per prior
-  art (read from Osaka's working RetroArch port, unconfirmed on our
-  unit) they sit behind a **parallel-load shift register** that must be
-  actively latched and clocked — which a passive scan cannot see.
-  Volume wheel is a separate analog path (attenuates speaker output
+- Buttons are a **12-bit parallel-load shift register**, read by
+  bit-banging two pads (CLK=`PINPAD_L24`, PL=`PINPAD_L23`), **confirmed
+  on device** — a passive 128-pad GPIO scan saw nothing because a
+  shift register's outputs are invisible unless actively latched and
+  clocked. Bit → button map (measured, matches prior art's `btn_names`):
+  bit0 R, bit1 Y, bit2 X, bit3 L, bit4 A, bit5 B, bit6 SELECT,
+  bit7 START, bit8 UP, bit9 DOWN, bit10 LEFT, bit11 RIGHT. Active-low on
+  the wire; resting mask = `0x000`. See Working recipes for the scan.
+- The **thumbstick is digital and ganged to the direction bits**
+  (measured): rotating it produces exactly bits 8–11 (UP/DOWN/LEFT/
+  RIGHT), diagonals included (e.g. `0x900` = UP+RIGHT). It is **not** a
+  separate analog axis and does **not** use a second shifter — it shares
+  the d-pad's shift-register bits. So d-pad and stick are indistinguishable
+  in software (fine for a joypad shim; nothing extra to wire).
+- Volume wheel is a separate analog path (attenuates speaker output
   directly; works today with no code).
 - Speaker: single. Driver-side mono downmix available
   (`AUDSINK_IOCTL_SETDUPLICATE(AUDSINK_PCM_DUPLICATE_MONO)`, works).
@@ -106,6 +110,37 @@ Only in-tree example of the pattern: `hrx_snd_mix()` in apps-hcdemo
    `poll(POLLOUT)` and retry — this backpressure paces the caller
 5. `AUDSINK_IOCTL_DELAY` reads buffered frames (steady ≈830 at this
    config = healthy)
+
+### Input: shift-register button scan (`avinput_test.c` `shifter_scan()`)
+
+Confirmed on hardware. 12 buttons on a 74HC165-style parallel-load
+shift register, two bit-banged pads (`hcuapi/gpio.h`). Per scan:
+
+1. `gpio_configure(PINPAD_L24, GPIO_DIR_OUTPUT)`, drive high (CLK idle;
+   register shifts on the 1→0 edge). CLK is shared — reassert each scan.
+2. `gpio_configure(PINPAD_L23, GPIO_DIR_OUTPUT)`, drive low, `usleep(4)`
+   — parallel-loads the 12 button states (PL).
+3. `gpio_configure(PINPAD_L23, GPIO_DIR_INPUT)` — the **same pad** now
+   carries the serial output.
+4. 12×: `pressed = 1 ^ (gpio_get_input(PINPAD_L23) & 1)` (active-low →
+   1=pressed) into bit i; then pulse CLK low, `usleep(2)`, CLK high to
+   shift the next bit.
+
+Bit map: 0 R, 1 Y, 2 X, 3 L, 4 A, 5 B, 6 SELECT, 7 START, 8 UP, 9 DOWN,
+10 LEFT, 11 RIGHT. Thumbstick shares bits 8–11 (see Hardware facts).
+Alternate pads if a future unit differs: X60 uses PL=`PINPAD_L25`;
+`PINPAD_L26` is a documented second shifter.
+
+Packaged as the **`sf2000_input`** module (`sf2000_input.{c,h}`): a
+detached ~60 Hz poll thread owns the scan and debounces per-bit
+(`DEBOUNCE_SAMPLES` consecutive polls to commit a change). API:
+`sf2000_input_start()` (idempotent, spawns the thread),
+`sf2000_input_state()` (current debounced held mask),
+`sf2000_input_fetch_pressed()`/`_released()` (rising/falling edges since
+last call, cleared on read), `sf2000_input_name(bit)`. State is behind a
+`pthread_mutex` (the port lazily inits `PTHREAD_MUTEX_INITIALIZER` on
+first lock). A libretro shim polls `sf2000_input_state()` per frame and
+maps bits to `RETRO_DEVICE_ID_JOYPAD_*`.
 
 ### Codebase gotchas (each cost a hardware round — do not relearn)
 
@@ -190,10 +225,10 @@ the lost `ignatzdraconis` RetroArch-attempt sources.
 Hypothesis was: buttons are voltage windows on a resistor ladder read
 by the SAR-ADC (from the DTS `adc` node's `adc_ref_voltage = 1890` mV
 "no key pressed" comment and `STANDBY_SET_WAKEUP_BY_SARADC`). Verdict:
-**those hints are generic-SDK artifacts, not SF2000-specific** — prior
-art (Osaka's working RetroArch port) reads the buttons via a GPIO
-shift register instead (see Active investigation). Round-5 image
-(per-read handshake) was built but never flashed; not worth a cycle.
+**those hints are generic-SDK artifacts, not SF2000-specific** — the
+buttons are a GPIO shift register instead (confirmed on hardware; see
+Working recipes). Round-5 image (per-read handshake) was built but
+never flashed; not worth a cycle.
 
 Residual facts (cost rounds 3–4 — keep):
 - The ported query driver stack works mechanically: `CONFIG_SAR_ADC=y`
@@ -215,40 +250,20 @@ usual candidate — unverified).
 
 - **GPIO button scan (passive)**: no transitions on any of 128 pads —
   residual fact: shift-register outputs are invisible to passive scans;
-  you must drive latch+clock (see Active investigation).
+  you must drive latch+clock (see Working recipes).
 - **evdev out of the box**: nothing registers `/dev/input/event0` in
   this build — no key driver compiled, DTS key nodes disabled. Only
   relevant again if we adopt a kernel-side input driver.
 - **`DIS_NOTIFY_VBLANK`**, **`MMZ_FLUSH_CACHE`**, **`avsync_pause_stc`**:
   see gotchas above.
 
-## Input investigation (active)
+## Active investigation(s)
 
-Hypothesis (strong): buttons are read through a **74HC165-style
-parallel-load shift register**, bit-banged over two pads. Evidence
-class: read from the source of Osaka's (bnister's) RetroArch port,
-which reads real button input on SF2000 hardware
-(`input/drivers_joypad/sf2000_joypad.c`); unconfirmed on our unit.
-
-Protocol (verbatim from prior art):
-1. `gpio_configure(PINPAD_L24, GPIO_DIR_OUTPUT)`; drive CLK high
-   (shifts on the 1→0 edge). CLK pin is shared.
-2. `gpio_configure(PINPAD_L23, GPIO_DIR_OUTPUT)`; drive PL low;
-   `usleep(4)` — latches the 12 button states into the register.
-3. Reconfigure the **same** `PINPAD_L23` as `GPIO_DIR_INPUT` — it now
-   carries the serial data out.
-4. 12×: `gpio_get_input(PINPAD_L23)` (0 = pressed, active-low), then
-   pulse CLK low, `usleep(2)`, CLK high to shift the next bit.
-
-Bit order (SF2000): R, Y, X, L, A, B, SELECT, START, UP, DOWN, LEFT,
-RIGHT. Variants: X60 sibling device uses `PINPAD_L25` for PL and swaps
-L/R; `PINPAD_L26` is a second shifter PL, unimplemented in prior art
-(candidate for the thumbstick if it isn't ganged to the d-pad).
-
-Next probe: **done in-tree** — `avinput_test.c`'s input leg now scans
-the shifter once per audio batch (~43 Hz), logs press/release edges
-with button name + raw mask, and heartbeats `mask_now`/`mask_or`/
-`changes`. Ready to flash; decision tree in Current state.
+None open. All three shim legs (video, audio, input) are confirmed on
+hardware; their proven sequences live in Working recipes. The project
+is at an integration milestone — see Current state for the next-step
+options and Open questions for the remaining unknowns (chiefly the
+49 Hz-panel-vs-60 fps-core timing question).
 
 ## Reference
 
@@ -313,9 +328,9 @@ with button name + raw mask, and heartbeats `mask_now`/`mask_or`/
    adopt for arbitrary core resolutions → fb0? Needs on-device test;
    open sub-question whether it can target the *back* buffer so we keep
    our pan+vsync double buffering (prior art blits to the front).
-4. What does the thumbstick connect to — ganged to the d-pad bits, the
-   second shifter (`PINPAD_L26`), or truly analog? Prior art implements
-   neither.
+4. ~~What does the thumbstick connect to?~~ **Resolved (measured):**
+   digital, ganged to direction bits 8–11; not analog, no second
+   shifter. See Hardware facts.
 5. What does the SAR-ADC actually sense on this board (battery level?)
    — parked with the driver work (see Dead ends).
 6. SDL2 port: deferred; it would sit on exactly the fb0/audsink
@@ -335,3 +350,10 @@ with button name + raw mask, and heartbeats `mask_now`/`mask_or`/
 - Prior-art review (no flash): found Osaka's working RetroArch port →
   buttons are a GPIO shift register; SAR-ADC-as-buttons parked, round-5
   image shelved unflashed; hcge blit + `/dev/sndC0i2so` recipes noted.
+- avinput shifter round ✅: shift-register scan confirmed on hardware —
+  clean per-button edges, full 12-bit map (bit0 R … bit11 RIGHT), and
+  thumbstick shown to be digital + ganged to direction bits 8–11.
+  Input leg solved; all three shim legs now proven.
+- `sf2000_input` module (no flash yet): scan packaged into a debounced
+  ~60 Hz poll-thread with held-mask + edge API; `avinput_test.c`
+  refactored to consume it. Pending on-hardware confirmation.
