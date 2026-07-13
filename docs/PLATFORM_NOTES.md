@@ -16,16 +16,23 @@ bottom. Maintain this file per `.claude/skills/project-docs/SKILL.md`.
 | Input | 🔄 in progress | GPIO-driven parallel-load shift register (prior art, see Active investigation); next flash tests it |
 
 - Active test: `avinput_test.c` (selector `RUN_AVINPUT_TEST` in
-  `main_sf2000.c`). **Do not flash the round-5 SAR-ADC image** — prior
-  art (Osaka's working RetroArch port) reads the buttons via a
-  parallel-load shift register on `PINPAD_L23`/`PINPAD_L24`, and the
-  SAR-ADC hypothesis is parked (see Dead ends). Next flash: rework the
-  input leg to the shifter scan, then — heartbeat shows button bits
-  toggling per press → input solved, map bit order; all bits stuck →
-  verify pin choice (X60 sibling uses `PINPAD_L25` for PL; try
-  `PINPAD_L26` = second shifter).
-- After input works: wrap the shifter scan in a poll thread (or a small
-  input driver) exposing pressed-bitmask to the app; no evdev needed.
+  `main_sf2000.c`), **input leg now reworked to the shift-register scan**
+  (`shifter_scan()`, CLK=`PINPAD_L24`, PL=`PINPAD_L23`, 12 bits
+  active-low; SAR-ADC path parked, see Dead ends). Ready to flash.
+  Decision tree from the log:
+  - Per-press `press #n bit<i>=<NAME> mask=0x0??` lines appear, one bit
+    at a time, tone steps → **input solved**; record which physical
+    button drives which bit (the `btn_names[]` order is prior-art's
+    wiring, may differ on our unit).
+  - Heartbeat `changes>0` but `mask_or` shows multiple/garbled bits per
+    single press → shifter runs but bit alignment/timing is off; adjust
+    `usleep`/bit-order.
+  - Heartbeat `changes=0` with `mask_now=0x000` (or `0xfff`) and resting
+    `mask=0x000`/`0xfff` → no serial signal; wrong pad. Try PL=
+    `PINPAD_L25` (X60 wiring) then `PINPAD_L26` (second shifter), one per
+    flash — change `KEY_PL_PIN`.
+- After input works: wrap the scan in a poll thread (or small input
+  driver) exposing a pressed-bitmask to the app; no evdev needed.
 - Remaining known risk for a real shim: panel refresh is ~49 Hz but
   retro cores target ~60 fps (see Open questions).
 
@@ -238,9 +245,10 @@ RIGHT. Variants: X60 sibling device uses `PINPAD_L25` for PL and swaps
 L/R; `PINPAD_L26` is a second shifter PL, unimplemented in prior art
 (candidate for the thumbstick if it isn't ganged to the d-pad).
 
-Next probe: rework `avinput_test.c`'s input leg to this scan (~30 Hz
-poll thread), heartbeat = raw 12-bit mask + per-bit change counts.
-Decision tree in Current state.
+Next probe: **done in-tree** — `avinput_test.c`'s input leg now scans
+the shifter once per audio batch (~43 Hz), logs press/release edges
+with button name + raw mask, and heartbeats `mask_now`/`mask_or`/
+`changes`. Ready to flash; decision tree in Current state.
 
 ## Reference
 

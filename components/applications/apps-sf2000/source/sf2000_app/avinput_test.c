@@ -12,23 +12,24 @@
  * over sine deliberately: integer-only math (no libm), and unambiguous
  * "the audio path works" evidence when heard.
  *
- * Input, round 3: rounds 1-2 established there is NO GPIO/evdev button
- * path in this build, and a 128-pad GPIO scan saw zero transitions
- * across a full button sweep + two thumbstick rotations. The buttons
- * are a SAR-ADC resistor ladder (DTS adc node "voltage when no key
- * pressed", com_api.c's STANDBY_SET_WAKEUP_BY_SARADC "sacadc key").
- * This round enables the vendor SAR-ADC query driver
- * (CONFIG_SAR_ADC + CONFIG_POLL_ADC, sources ported from the full SDK
- * into components/kernel/source/drivers/saradc/, queryadc0 DTS node
- * flipped to okay) and reads /dev/queryadc0 -- a read() returns one
- * byte, the raw 8-bit sar_dout of the SAR-ADC's selected channel.
- * The SF2000's per-button voltages are recorded nowhere (the only
- * sf2000 DTS in the SDK has an empty adc node), so this test DISCOVERS
- * them: capture the resting value at startup, then log every stable new
- * value with its delta from baseline. Pressing each button in a known
- * order turns the log into the button->voltage map -- the deliverable
- * that later feeds the CONFIG_KEY_ADC evdev path. (The evdev open is
- * kept, non-fatal, in case a future config registers event0.)
+ * Input: the buttons are a parallel-load shift register (74HC165-style),
+ * NOT GPIOs and NOT the SAR-ADC ladder earlier rounds chased. This is
+ * read from prior art -- Osaka's working RetroArch-on-hcrtos port
+ * (github.com/bnister, input/drivers_joypad/sf2000_joypad.c) -- and this
+ * round confirms it on our unit. Rounds 1-2's passive 128-pad GPIO scan
+ * saw nothing precisely because a shift register's outputs are invisible
+ * unless you actively latch and clock them:
+ *   - CLK = PINPAD_L24 (shared; the register shifts on a 1->0 edge)
+ *   - PL  = PINPAD_L23 (pulse low to parallel-load the 12 button states,
+ *           then switch the SAME pad to input -- it carries serial out)
+ * Per scan: PL low, wait, PL->input, then read 12 bits, pulsing CLK
+ * between bits. On the wire 0=pressed (active-low); we flip so 1=pressed.
+ * Bit order is fixed by wiring: R,Y,X,L,A,B,SELECT,START,UP,DOWN,LEFT,
+ * RIGHT (btn_names[]). The test scans once per audio batch (~23 ms) and
+ * reports the raw 12-bit mask, so the log is self-describing even if the
+ * bit order differs on this unit. If the mask tracks presses, input is
+ * solved; if every bit is stuck, the pin choice is wrong (the X60 sibling
+ * uses PINPAD_L25 for PL; PINPAD_L26 is a documented second shifter).
  *
  * The two are cross-wired for self-evident verification without pulling
  * the SD card: each button PRESS advances the tone through a small
@@ -38,13 +39,13 @@
  * LED codes (same scheme as the other tests):
  *   1 blink  -- starting
  *   2 blinks -- /dev/audsink opened + inited
- *   3 blinks -- input ready (evdev or GPIO-scan fallback)
+ *   3 blinks -- input ready (shift register initialized)
  *   4 blinks -- first audio batch accepted
  *   fast blink forever -- a setup step failed; check the log
  *   solid on -- main loop alive (tone playing, input polled)
  *
- * Log: media/mmcblk0p2/avinput_test.log (fsync'd). Input events are
- * logged as they happen; audio state logs a heartbeat every ~256
+ * Log: media/mmcblk0p2/avinput_test.log (fsync'd). Button edges are
+ * logged as they happen; audio+input state logs a heartbeat every ~256
  * batches (per-batch logging would stall the ring on SD fsyncs).
  */
 
@@ -64,7 +65,6 @@
 #include <hcuapi/snd.h>
 #include <hcuapi/avsync.h>
 #include <hcuapi/codec_id.h>
-#include <hcuapi/input.h>
 #include <hcuapi/gpio.h>
 #include <hcuapi/pinpad.h>
 
@@ -115,6 +115,48 @@ static void fail(const char *step, int err)
     while (1) {
         led_blink(1, 100, 100);
     }
+}
+
+/*
+ * Parallel-load shift-register button scan (see file header). Pin choices
+ * are #defines so probing the X60 variant / the second shifter is a
+ * one-line change. KEY_NUM_BITS bits are clocked out into a mask where
+ * bit i (1 = pressed) is button btn_names[i].
+ */
+#define KEY_CLK_PIN     PINPAD_L24  /* shift clock (shared); shifts on 1->0 */
+#define KEY_PL_PIN      PINPAD_L23  /* parallel-load + serial-out (X60: L25) */
+#define KEY_NUM_BITS    12
+
+static const char *const btn_names[KEY_NUM_BITS] = {
+    "R", "Y", "X", "L", "A", "B",
+    "SELECT", "START", "UP", "DOWN", "LEFT", "RIGHT"
+};
+
+static uint16_t shifter_scan(void)
+{
+    uint16_t mask = 0;
+
+    /* Latch the current button states into the register. CLK is shared,
+     * so (re)assert it here every scan rather than trusting prior state. */
+    gpio_configure(KEY_CLK_PIN, GPIO_DIR_OUTPUT);
+    gpio_set_output(KEY_CLK_PIN, 1);        /* idle high */
+    gpio_configure(KEY_PL_PIN, GPIO_DIR_OUTPUT);
+    gpio_set_output(KEY_PL_PIN, 0);         /* parallel load */
+    usleep(4);
+
+    /* The same pad now carries the register's serial output. */
+    gpio_configure(KEY_PL_PIN, GPIO_DIR_INPUT);
+
+    for (int i = 0; i < KEY_NUM_BITS; i++) {
+        /* active-low on the wire: 0 = pressed. Flip so 1 = pressed. */
+        int pressed = 1 ^ (gpio_get_input(KEY_PL_PIN) & 1);
+        mask |= (uint16_t)pressed << i;
+        gpio_set_output(KEY_CLK_PIN, 0);    /* 1->0 shifts the next bit in */
+        usleep(2);
+        gpio_set_output(KEY_CLK_PIN, 1);
+    }
+
+    return mask;
 }
 
 void avinput_test_run(void)
@@ -195,50 +237,20 @@ void avinput_test_run(void)
 
     led_blink(2, 200, 200);
 
-    /* ---- input leg: SAR-ADC via /dev/queryadc0 (evdev kept, non-fatal) ---- */
+    /* ---- input leg: parallel-load shift register scan ---- */
 
-    /* Kept from rounds 1-2, still expected to ENOENT -- harmless, and a
-     * future CONFIG_KEY_ADC build would make it real. */
-    int kfd = open("/dev/input/event0", O_RDONLY);
-    if (kfd < 0) {
-        snprintf(buf, sizeof(buf), "open(/dev/input/event0) failed errno=%d (expected)", errno);
-        tlog(buf);
-    } else {
-        tlog("open(/dev/input/event0) OK");
-    }
+    /* Establish the idle state and capture a resting scan. With no button
+     * held, a working shifter reads 0x000 (all released). 0xFFF (all bits
+     * "pressed") or a frozen non-zero pattern means the serial line isn't
+     * being read correctly -- likely the wrong PL/CLK pad (see header). */
+    gpio_configure(KEY_CLK_PIN, GPIO_DIR_OUTPUT);
+    gpio_set_output(KEY_CLK_PIN, 1);
 
-    /*
-     * SAR-ADC: /dev/queryadc0 read() returns one byte = raw sar_dout of
-     * the selected channel (see hc_15xx_query_adc.c). Debounce/noise
-     * tolerance below is in raw-8-bit LSBs.
-     */
-#define ADC_NOISE       3   /* readings within this of a value are "the same" */
-#define ADC_STABLE      2   /* consecutive equal reads to commit a new value */
-
-    int adcfd = open("/dev/queryadc0", O_RDONLY);
-    uint8_t adc_baseline = 0;
-    uint8_t adc_stable = 0;   /* last committed value */
-    uint8_t adc_cand = 0;     /* candidate value being confirmed */
-    int adc_cand_count = 0;
-    if (adcfd < 0) {
-        snprintf(buf, sizeof(buf),
-                 "open(/dev/queryadc0) FAILED errno=%d -- SAR-ADC driver not registered?", errno);
-        tlog(buf);
-    } else {
-        /* Baseline: the resting (no-button) value. Sample repeatedly for
-         * ~200 ms and take the last read (buttons are up at startup). */
-        uint8_t v = 0;
-        for (int i = 0; i < 20; i++) {
-            unsigned char b = 0;
-            if (read(adcfd, &b, 1) == 1) {
-                v = b;
-            }
-            usleep(10 * 1000);
-        }
-        adc_baseline = adc_stable = adc_cand = v;
-        snprintf(buf, sizeof(buf), "queryadc0 OK: resting sar_dout baseline = %u", (unsigned)adc_baseline);
-        tlog(buf);
-    }
+    uint16_t rest_mask = shifter_scan();
+    snprintf(buf, sizeof(buf),
+             "shifter: CLK=L24 PL=L23, %d bits, active-low; resting mask=0x%03x (expect 0x000)",
+             KEY_NUM_BITS, rest_mask);
+    tlog(buf);
 
     led_blink(3, 200, 200);
 
@@ -261,11 +273,14 @@ void avinput_test_run(void)
     uint32_t batch = 0;
     uint32_t presses = 0;
 
-    /* Per-heartbeat min/max of the raw ADC read: if these ever differ,
-     * the SAR is converting live (and any missed press is a detection/
-     * threshold issue); if they stay pinned equal, the value is still
-     * frozen (a driver/register problem, not our press logic). */
-    uint8_t adc_win_min = 255, adc_win_max = 0;
+    /* Input edge state + per-heartbeat diagnostics. mask_or ORs every
+     * scan since the last heartbeat (which bits were ever pressed);
+     * hb_changes counts scans where the mask changed. changes>0 with
+     * isolated bits in mask_or = the shifter tracks presses; changes==0
+     * with mask stuck at 0x000 or 0xFFF = wrong pin / no signal. */
+    uint16_t prev_mask = rest_mask;
+    uint16_t mask_or = 0;
+    unsigned long hb_changes = 0;
 
     while (1) {
         /* Generate one interleaved stereo S16 batch. */
@@ -320,86 +335,39 @@ void avinput_test_run(void)
 
         led_set(true); /* solid: loop alive */
 
-        /* Drain all pending evdev events without blocking (only if the
-         * device existed) -- the audio ring's backpressure paces this
-         * loop (~23 ms/batch). */
-        while (kfd >= 0) {
-            struct pollfd kpfd;
-            kpfd.fd = kfd;
-            kpfd.events = POLLIN | POLLRDNORM;
-            if (poll(&kpfd, 1, 0) <= 0) {
-                break;
-            }
-            struct input_event ev;
-            if (read(kfd, &ev, sizeof(ev)) != sizeof(ev)) {
-                break;
-            }
-            snprintf(buf, sizeof(buf), "input: type=%u code=%u value=%ld",
-                     (unsigned)ev.type, (unsigned)ev.code, (long)ev.value);
-            tlog(buf);
+        /* Scan the shift register once per audio batch (~23 ms); the audio
+         * ring's backpressure paces this loop. Detect edges against the
+         * previous scan: a newly-set bit is a press (advances the tone and
+         * is the button-identity datum), a newly-cleared bit is a release.
+         * No debounce -- raw edges keep the mechanism test unconfounded;
+         * mechanical bounce shows up as extra edges, which is itself signal. */
+        uint16_t mask    = shifter_scan();
+        uint16_t rising  = (uint16_t)(mask & ~prev_mask);
+        uint16_t falling = (uint16_t)(~mask & prev_mask);
 
-            if (ev.type == EV_KEY && ev.value == 1) {
+        mask_or |= mask;
+        if (mask != prev_mask) {
+            hb_changes++;
+        }
+
+        for (int i = 0; i < KEY_NUM_BITS; i++) {
+            if (rising & (1u << i)) {
                 presses++;
                 freq_idx = (freq_idx + 1) % num_freqs;
                 half_period = TONE_RATE / (freqs[freq_idx] * 2);
                 snprintf(buf, sizeof(buf),
-                         "press #%lu (code=%u) -> tone %s (%u Hz)",
-                         (unsigned long)presses, (unsigned)ev.code,
+                         "press #%lu bit%d=%s mask=0x%03x -> tone %s (%u Hz)",
+                         (unsigned long)presses, i, btn_names[i], mask,
                          freq_names[freq_idx], (unsigned)freqs[freq_idx]);
                 tlog(buf);
             }
-        }
-
-        /* SAR-ADC: read one raw sar_dout byte per audio batch (~23 ms)
-         * and debounce. A value that stays >ADC_NOISE away from the last
-         * committed value for ADC_STABLE consecutive reads is a new
-         * state: log it with its delta from the resting baseline. Moving
-         * away from baseline = a press (advances the tone, and its value
-         * is the button->voltage datum); returning to baseline = release. */
-        if (adcfd >= 0) {
-            unsigned char b = 0;
-            if (read(adcfd, &b, 1) == 1) {
-                uint8_t v = b;
-                if (v < adc_win_min) adc_win_min = v;
-                if (v > adc_win_max) adc_win_max = v;
-                int d_stable = (int)v - (int)adc_stable;
-                if (d_stable < 0) d_stable = -d_stable;
-                if (d_stable > ADC_NOISE) {
-                    int d_cand = (int)v - (int)adc_cand;
-                    if (d_cand < 0) d_cand = -d_cand;
-                    if (d_cand <= ADC_NOISE) {
-                        adc_cand_count++;
-                    } else {
-                        adc_cand = v;
-                        adc_cand_count = 1;
-                    }
-                    if (adc_cand_count >= ADC_STABLE) {
-                        adc_stable = v;
-                        adc_cand_count = 0;
-                        int d_base = (int)v - (int)adc_baseline;
-                        int ad_base = d_base < 0 ? -d_base : d_base;
-                        bool is_press = (ad_base > ADC_NOISE);
-                        if (is_press) {
-                            presses++;
-                            freq_idx = (freq_idx + 1) % num_freqs;
-                            half_period = TONE_RATE / (freqs[freq_idx] * 2);
-                            snprintf(buf, sizeof(buf),
-                                     "adc: value=%u (baseline%+d) PRESS #%lu -> tone %s (%u Hz)",
-                                     (unsigned)v, d_base, (unsigned long)presses,
-                                     freq_names[freq_idx], (unsigned)freqs[freq_idx]);
-                        } else {
-                            snprintf(buf, sizeof(buf),
-                                     "adc: value=%u (baseline%+d) RELEASE", (unsigned)v, d_base);
-                        }
-                        tlog(buf);
-                    }
-                } else {
-                    /* settled back near the committed value */
-                    adc_cand = adc_stable;
-                    adc_cand_count = 0;
-                }
+            if (falling & (1u << i)) {
+                snprintf(buf, sizeof(buf),
+                         "release bit%d=%s mask=0x%03x", i, btn_names[i], mask);
+                tlog(buf);
             }
         }
+        prev_mask = mask;
 
         batch++;
         if ((batch % 256) == 0) {
@@ -407,14 +375,13 @@ void avinput_test_run(void)
             errno = 0;
             int dret = ioctl(afd, AUDSINK_IOCTL_DELAY, &delay);
             snprintf(buf, sizeof(buf),
-                     "heartbeat: batch=%lu presses=%lu tone=%s adc_now=%u adc_base=%u adc_win=[%u..%u] delay_ret=%d buffered_frames=%lu",
+                     "heartbeat: batch=%lu presses=%lu tone=%s mask_now=0x%03x mask_or=0x%03x changes=%lu delay_ret=%d buffered_frames=%lu",
                      (unsigned long)batch, (unsigned long)presses,
-                     freq_names[freq_idx], (unsigned)adc_stable, (unsigned)adc_baseline,
-                     (unsigned)adc_win_min, (unsigned)adc_win_max,
+                     freq_names[freq_idx], prev_mask, mask_or, hb_changes,
                      dret, (unsigned long)delay);
             tlog(buf);
-            adc_win_min = 255;
-            adc_win_max = 0;
+            mask_or = 0;
+            hb_changes = 0;
         }
     }
 }
