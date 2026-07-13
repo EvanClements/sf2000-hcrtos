@@ -2,9 +2,24 @@
 
 [![build](https://github.com/EvanClements/sf2000-hcrtos/actions/workflows/build.yml/badge.svg)](https://github.com/EvanClements/sf2000-hcrtos/actions/workflows/build.yml)
 
-A minimal, buildable source tree for the DataFrog SF2000's custom firmware
-(**AmphibiOS**), trimmed down from the full [hcrtos](https://git.maschath.de/ignatz/hcrtos)
-SDK to only the files actually needed to build the `sf2000_min` target.
+A minimal, buildable source tree for building a **clean custom firmware**
+for the DataFrog SF2000 handheld — one that can host libretro cores
+natively, rather than patching the stock firmware (the community
+"multicore" approach). Trimmed down from the full
+[hcrtos](https://git.maschath.de/ignatz/hcrtos) SDK (**AmphibiOS**) to only
+the files actually needed to build the `sf2000_min` target.
+
+## Project status
+
+The SF2000 has no UART, so every platform capability below was proven by
+flashing a diagnostic image and reading back an SD-card log
+(`docs/PLATFORM_NOTES.md` has the full technical record):
+
+| Subsystem | Status | Path |
+|---|---|---|
+| Video out | ✅ working | `/dev/fb0`, 320×240 RGB565, double-buffered, vsync-paced, steady 49 fps |
+| Audio out | ✅ working | `/dev/audsink`, S16LE stereo 44.1 kHz push with `poll(POLLOUT)` backpressure |
+| Input | 🔄 in progress | buttons are a SAR-ADC resistor ladder (not GPIOs); driver bring-up underway |
 
 ## What this is
 
@@ -27,6 +42,18 @@ content, different bytes).
 
 ## Changes on top of upstream
 
+- **`components/applications/apps-sf2000/source/sf2000_app/`**: hardware
+  diagnostics added alongside the stock app — `fb0_test.c` (framebuffer
+  video), `avinput_test.c` (audio + input discovery), `vidsink_test.c`
+  (parked). Selected via the `#define RUN_*_TEST` block at the top of
+  `main_sf2000.c`; all zeros restores stock boot behavior.
+- **`components/kernel/source/drivers/saradc/hc_15xx_query_adc.c`**: the
+  query-ADC driver is reworked for free-running conversion with a
+  per-read `sar_int_st` handshake, so reads of `/dev/queryadc0` return
+  fresh samples instead of the power-on latch (input bring-up).
+- **`board/hc15xx/common/dts/sf2000_min.dts`** and
+  **`configs/sf2000_min_defconfig`**: `queryadc0` enabled
+  (`CONFIG_SAR_ADC`, `CONFIG_POLL_ADC`) for the same.
 - **`components/dtc/dtc.mk`**: added `-Wno-discarded-qualifiers -Wno-error` to
   the host `dtc` build flags. Modern glibc's `memchr`/`strrchr`/`basename`
   prototypes trigger `-Wdiscarded-qualifiers`, which dtc's Makefile promotes to
@@ -34,6 +61,18 @@ content, different bytes).
   without this.
 
 Everything else is unmodified upstream source.
+
+## Documentation
+
+- **`docs/PLATFORM_NOTES.md`** — the project's technical memory: current
+  state and next-test decision tree, confirmed hardware facts, proven
+  call-sequence recipes (fb0 video, audsink audio), dead ends with
+  reopen conditions, and open questions. Read this before touching
+  platform code.
+- **`CLAUDE.md`** — first-minute orientation (build, test workflow, key
+  paths, top gotchas), aimed at coding agents but useful to humans too.
+- **`.claude/skills/project-docs/SKILL.md`** — the maintenance contract
+  that keeps the two files above fact-first and within size budget.
 
 ## Building in a container (recommended)
 

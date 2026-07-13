@@ -13,16 +13,26 @@ bottom. Maintain this file per `.claude/skills/project-docs/SKILL.md`.
 |---|---|---|
 | Video out | ✅ confirmed on hardware | `/dev/fb0`, 320×240 RGB565, double-buffered, vsync-paced, steady 49 fps |
 | Audio out | ✅ confirmed on hardware | `/dev/audsink`, S16LE stereo 44.1 kHz push + `poll(POLLOUT)` backpressure |
-| Input | 🔄 in progress | SAR-ADC ladder via `/dev/queryadc0`; round 5 flashed next |
+| Input | 🔄 in progress | GPIO-driven parallel-load shift register (prior art, see Active investigation); next flash tests it |
 
 - Active test: `avinput_test.c` (selector `RUN_AVINPUT_TEST` in
-  `main_sf2000.c`). Next hardware run decides: heartbeat
-  `adc_win=[min..max]` spreads → ADC is live, tune press thresholds in
-  app; stays pinned (e.g. `[196..196]`) → conversions still frozen at
-  register level, try `sar_en` toggling or the `KEY_ADC` driver route.
-- After input works: build the button→voltage map (press buttons in a
-  known order, read log), then feed it to `CONFIG_KEY_ADC` + DTS
-  `key-map` for real evdev events on `/dev/input/event0`.
+  `main_sf2000.c`), **input leg now reworked to the shift-register scan**
+  (`shifter_scan()`, CLK=`PINPAD_L24`, PL=`PINPAD_L23`, 12 bits
+  active-low; SAR-ADC path parked, see Dead ends). Ready to flash.
+  Decision tree from the log:
+  - Per-press `press #n bit<i>=<NAME> mask=0x0??` lines appear, one bit
+    at a time, tone steps → **input solved**; record which physical
+    button drives which bit (the `btn_names[]` order is prior-art's
+    wiring, may differ on our unit).
+  - Heartbeat `changes>0` but `mask_or` shows multiple/garbled bits per
+    single press → shifter runs but bit alignment/timing is off; adjust
+    `usleep`/bit-order.
+  - Heartbeat `changes=0` with `mask_now=0x000` (or `0xfff`) and resting
+    `mask=0x000`/`0xfff` → no serial signal; wrong pad. Try PL=
+    `PINPAD_L25` (X60 wiring) then `PINPAD_L26` (second shifter), one per
+    flash — change `KEY_PL_PIN`.
+- After input works: wrap the scan in a poll thread (or small input
+  driver) exposing a pressed-bitmask to the app; no evdev needed.
 - Remaining known risk for a real shim: panel refresh is ~49 Hz but
   retro cores target ~60 fps (see Open questions).
 
@@ -39,8 +49,11 @@ bottom. Maintain this file per `.claude/skills/project-docs/SKILL.md`.
 - fb0 boot config is already 320×240 RGB565 (`r5/g6/b5`);
   `line_length = 640` (= 320×2, no row padding); `smem_len ≈ 10.4 MB`
   (~30 full frames); physical `smem_start` mapped kseg0/cached.
-- Buttons + thumbstick are a **SAR-ADC resistor ladder**, not GPIOs
-  (128-pad GPIO scan saw zero transitions during a full button sweep).
+- Buttons are **not directly-wired GPIOs**: a passive 128-pad GPIO scan
+  saw zero transitions during a full button sweep (measured). Per prior
+  art (read from Osaka's working RetroArch port, unconfirmed on our
+  unit) they sit behind a **parallel-load shift register** that must be
+  actively latched and clocked — which a passive scan cannot see.
   Volume wheel is a separate analog path (attenuates speaker output
   directly; works today with no code).
 - Speaker: single. Driver-side mono downmix available
@@ -172,53 +185,103 @@ Established facts (the valuable residue):
 Would reopen it: blob disassembly, HiChip internal docs/examples, or
 the lost `ignatzdraconis` RetroArch-attempt sources.
 
+### SAR-ADC as the button mechanism — parked after 4 avinput rounds
+
+Hypothesis was: buttons are voltage windows on a resistor ladder read
+by the SAR-ADC (from the DTS `adc` node's `adc_ref_voltage = 1890` mV
+"no key pressed" comment and `STANDBY_SET_WAKEUP_BY_SARADC`). Verdict:
+**those hints are generic-SDK artifacts, not SF2000-specific** — prior
+art (Osaka's working RetroArch port) reads the buttons via a GPIO
+shift register instead (see Active investigation). Round-5 image
+(per-read handshake) was built but never flashed; not worth a cycle.
+
+Residual facts (cost rounds 3–4 — keep):
+- The ported query driver stack works mechanically: `CONFIG_SAR_ADC=y`
+  + `CONFIG_POLL_ADC=y`, DTS `queryadc0` `status="okay"`,
+  `read("/dev/queryadc0")` → one byte raw `sar_dout`; register base =
+  `ADCCTRL` linker symbol (`kernel/ld.h`).
+- In poll mode the SAR does **one conversion then halts**: `sar_dout`
+  frozen at power-on value (193/196, varies per boot). Free-running
+  init (`repeat_num=0x07`, `sar_en` held) alone does not unfreeze it;
+  the KEY driver's ISR ack of `sar_int_st=1` is what releases each
+  next conversion. Untested fix in-tree: per-read ack-spin-latch
+  handshake in `queryadc_read()` (`hc_15xx_query_adc.c`).
+
+Would reopen it: the shifter protocol failing on our unit; or wanting
+the ADC for whatever it actually senses here (battery level is the
+usual candidate — unverified).
+
 ### Others
 
-- **GPIO button scan**: buttons are not GPIOs (see Hardware facts).
+- **GPIO button scan (passive)**: no transitions on any of 128 pads —
+  residual fact: shift-register outputs are invisible to passive scans;
+  you must drive latch+clock (see Active investigation).
 - **evdev out of the box**: nothing registers `/dev/input/event0` in
-  this build — no key driver compiled, DTS key nodes disabled. Becomes
-  real again once `CONFIG_KEY_ADC` + DTS key-map are added.
+  this build — no key driver compiled, DTS key nodes disabled. Only
+  relevant again if we adopt a kernel-side input driver.
 - **`DIS_NOTIFY_VBLANK`**, **`MMZ_FLUSH_CACHE`**, **`avsync_pause_stc`**:
   see gotchas above.
 
 ## Input investigation (active)
 
-Mechanism: single SAR-ADC channel; buttons are voltage windows on a
-resistor ladder (DTS `adc` node: `adc_ref_voltage = 1890` mV = no key
-pressed; standby wake uses `STANDBY_SET_WAKEUP_BY_SARADC`
-`{channel, min, max}`).
+Hypothesis (strong): buttons are read through a **74HC165-style
+parallel-load shift register**, bit-banged over two pads. Evidence
+class: read from the source of Osaka's (bnister's) RetroArch port,
+which reads real button input on SF2000 hardware
+(`input/drivers_joypad/sf2000_joypad.c`); unconfirmed on our unit.
 
-Enablement so far (sources ported from the full-SDK mirror
-`EvanClements/hcrtos_sdk`, same lineage; local changes marked in-file):
-- `drivers/saradc/`: added `hc_query_adc.c` (dispatcher),
-  `hc_15xx_query_adc.c`, `adc_15xx_reg_struct.h`. Makefile/Kconfig were
-  already present and byte-identical to upstream.
-- Config: `CONFIG_SAR_ADC=y`, `CONFIG_POLL_ADC=y`. DTS: `queryadc0`
-  node → `status="okay"`. Interface: `read("/dev/queryadc0")` → one
-  byte, raw 8-bit `sar_dout`. Register base = `ADCCTRL` linker symbol
-  (`kernel/ld.h`); no uapi header needed.
-- Round 3 finding: driver came up clean but `sar_dout` was **frozen at
-  the power-on value** (193/196 varies per boot — so one real
-  conversion happens, then the SAR halts).
-- Round 4 finding: free-running init (`repeat_num=0x07`, `sar_en` held)
-  alone does NOT unfreeze it. The KEY driver's ISR acks `sar_int_st=1`
-  after every conversion — **that ack is what releases the next
-  conversion**.
-- Round 5 (flashed next): per-read handshake in `queryadc_read()` (ack
-  `sar_int_st` → bounded spin until it re-asserts → latch `sar_dout`),
-  plus `adc_win=[min..max]` heartbeat. Decision tree in Current state.
-- Endgame: log button→voltage map → configure `CONFIG_KEY_ADC` + DTS
-  `key-num`/`key-map`/`adc_ref_voltage` → evdev events; the KEY driver
-  (`hc_15xx_key_adc.c` in the mirror) also does dynamic baseline
-  calibration and persists it via sysdata.
+Protocol (verbatim from prior art):
+1. `gpio_configure(PINPAD_L24, GPIO_DIR_OUTPUT)`; drive CLK high
+   (shifts on the 1→0 edge). CLK pin is shared.
+2. `gpio_configure(PINPAD_L23, GPIO_DIR_OUTPUT)`; drive PL low;
+   `usleep(4)` — latches the 12 button states into the register.
+3. Reconfigure the **same** `PINPAD_L23` as `GPIO_DIR_INPUT` — it now
+   carries the serial data out.
+4. 12×: `gpio_get_input(PINPAD_L23)` (0 = pressed, active-low), then
+   pulse CLK low, `usleep(2)`, CLK high to shift the next bit.
+
+Bit order (SF2000): R, Y, X, L, A, B, SELECT, START, UP, DOWN, LEFT,
+RIGHT. Variants: X60 sibling device uses `PINPAD_L25` for PL and swaps
+L/R; `PINPAD_L26` is a second shifter PL, unimplemented in prior art
+(candidate for the thumbstick if it isn't ganged to the d-pad).
+
+Next probe: **done in-tree** — `avinput_test.c`'s input leg now scans
+the shifter once per audio batch (~43 Hz), logs press/release edges
+with button name + raw mask, and heartbeats `mask_now`/`mask_or`/
+`changes`. Ready to flash; decision tree in Current state.
 
 ## Reference
 
-- Prior art: `ignatzdraconis` attempted a full RetroArch port on hcrtos
-  and parked it ("SDK unfinished", crashes, no debug info) — the
-  community pivoted to "multicore" (patching stock firmware; madcock/
-  adcockm/kobil). GB300 is a sibling device, same SDK. Community info:
-  vonmillhausen.github.io/sf2000 (no button/GPIO internals documented).
+- **Prior art — Osaka's RetroArch-on-hcrtos port (found, reviewed
+  2026-07):** github.com/bnister (bnister = Osaka, an AmphibiOS
+  author). Working driver set, same monolithic-app architecture as
+  ours:
+  - `bnister/sf2000_hcrtos_RetroArch` branch `sf2000` — the RetroArch
+    fork. Platform files: `gfx/drivers/sf2000_gfx.c` (fb0 + **hcge
+    hardware stretch-blit**: `hcge_open`/`hcge_set_state`/
+    `hcge_stretch_blit`/`hcge_engine_sync` from `hcge/ge_api.h`,
+    formats `HCGE_DSPF_RGB16/RGB32`, `PHY_ADDR()` on both src and dst,
+    `cache_flush(frame, pitch*height)` before blit "fixes artifacts";
+    single front buffer, no pan/vsync pacing),
+    `audio/drivers/sf2000_audio.c` (**`/dev/sndC0i2so`** raw snd path:
+    `SND_IOCTL_HW_PARAMS` S16LE/2ch/`AVSYNC_TYPE_FREERUN`,
+    `period_size=1536`, `periods=4`, `SND_IOCTL_AVAIL_MIN=1536`,
+    `SND_IOCTL_XFER` + `poll(POLLOUT)` retry, `START`/`DROP`/`HW_FREE`
+    — alternative to our proven audsink recipe),
+    `input/drivers_joypad/sf2000_joypad.c` (the shift-register scan —
+    see Active investigation), `frontend/drivers/platform_sf2000.c`
+    (SD paths under `/media/mmcblk0p2/retroarch/`, `FRONTEND_ARCH_MIPS`,
+    fake `sysconf()`), `Makefile.sf2000` (+`.salamander`).
+  - `bnister/sf2000_hcrtos` branch `retroarch` — SDK side: RetroArch
+    compiled **into** the app via `apps-sf2000` (`Makefile.src.rtos`
+    includes `RetroArch/Makefile.sf2000` + `cores/Makefile`, collects
+    `CSRCS` into `obj-y`; `main.rtos.c` starts `rarch_main(0,NULL,NULL)`
+    on a pthread with 64 KB stack after the same `setUpPins()` we use).
+    Cores link statically (`cores/` dir; `sf2000_hcrtos_tgbdual` is a
+    worked example of porting one).
+  - `bnister/sf2000_multicore` — the stock-firmware loader lineage
+    (madcock/adcockm/kobil pivot). GB300 is a sibling device, same SDK.
+  - Community info: vonmillhausen.github.io/sf2000.
 - POSIX/threading: FreeRTOS-Plus-POSIX already vendored with a HiChip
   port and enabled (`BR2_PACKAGE_PTHREAD=y`) — pthreads/semaphores/
   timers/mqueues work; no sockets, no full signals. Do not import
@@ -246,9 +309,16 @@ Enablement so far (sources ported from the full-SDK mirror
    `DIS_SET_LCD_PARAM`/DTS RGB timing (stock firmware plays 60 fps
    games somehow); free-run + triple buffer; 60→49 pacing with drops.
 2. `AUDSINK_IOCTL_SET_VOLUME` calling convention (EFAULT both forms).
-3. Whether `KEY_ADC`'s dynamic calibration (sysdata persistence) should
-   be adopted as-is or simplified once the voltage map is known.
-4. SDL2 port: deferred; it would sit on exactly the fb0/audsink
+3. hcge stretch-blit (prior art's scaler, `libge.a` + `hcge/ge_api.h`):
+   adopt for arbitrary core resolutions → fb0? Needs on-device test;
+   open sub-question whether it can target the *back* buffer so we keep
+   our pan+vsync double buffering (prior art blits to the front).
+4. What does the thumbstick connect to — ganged to the d-pad bits, the
+   second shifter (`PINPAD_L26`), or truly analog? Prior art implements
+   neither.
+5. What does the SAR-ADC actually sense on this board (battery level?)
+   — parked with the driver work (see Dead ends).
+6. SDL2 port: deferred; it would sit on exactly the fb0/audsink
    integration already proven, so nothing done so far is wasted.
 
 ## History index (full narrative: `git log --follow -p docs/PLATFORM_NOTES.md`)
@@ -260,5 +330,8 @@ Enablement so far (sources ported from the full-SDK mirror
   13 control run — nothing ever displayed; 14 VIDDEC_INIT hang.
 - fb0: POC ✅ (first try), phase 2 double-buffer+vsync ✅ (49 fps).
 - avinput: 1 no input device, audio untested (test-design bug); 2 audio
-  ✅ + SAR-ADC diagnosis; 3 query driver ported, value frozen; 4
-  free-run init insufficient → per-read ack handshake (round 5 pending).
+  ✅ + SAR-ADC hypothesis; 3 query driver ported, value frozen; 4
+  free-run init insufficient → per-read ack handshake built.
+- Prior-art review (no flash): found Osaka's working RetroArch port →
+  buttons are a GPIO shift register; SAR-ADC-as-buttons parked, round-5
+  image shelved unflashed; hcge blit + `/dev/sndC0i2so` recipes noted.
