@@ -189,13 +189,10 @@ polls `state()` per frame → `RETRO_DEVICE_ID_JOYPAD_*`.
   (MIPS o32) — caused real visible side effects. Also `errno = 0`
   before each call you intend to log; stale errno misleads.
 - **`MMZ_FLUSH_CACHE` ioctl is not implemented** (`drivers/mmz/mmz.c`
-  falls through to error). Use `cache_flush()`/`cache_invalidate()`
-  from `cpu_func.h` directly (precedent: LVGL GE driver's `cacheflush`
-  macro). Needed after CPU writes before any hardware block reads the
-  memory.
+  errors). Use `cache_flush()`/`cache_invalidate()` from `cpu_func.h`
+  directly after CPU writes, before any hardware block reads the memory.
 - **`DIS_NOTIFY_VBLANK` is unusable from app context**: deterministic
-  `EPERM` (~11 ms) regardless of open mode or argument. Use fb0's
-  `FBIO_WAITFORVSYNC` instead — it works.
+  `EPERM` regardless of open mode/arg. Use fb0's `FBIO_WAITFORVSYNC`.
 - `avsync_pause_stc()` is declared in `avsync.h` but **exported by no
   blob** — calling it breaks the link.
 - `AUDSINK_IOCTL_SET_VOLUME` fails EFAULT with both pointer and direct
@@ -211,6 +208,14 @@ polls `state()` per frame → `RETRO_DEVICE_ID_JOYPAD_*`.
   not**: `nm --undefined-only` + `strings` on
   `components/prebuilts/sysroot/usr/lib/*.a` is the reconnaissance
   method that produced most closed-blob facts here.
+- **Unsafe MIPS32r2 instructions**: HC15xx is r1 with a buggy r2 subset
+  (UniFrog) — `seb/seh/wsbh/rdhwr` trap, `rotr/rotrv` silently run as
+  logical shifts. Build is r1 (`CONFIG_CPU_MIPS32R1=y`; kernel ships a
+  software bswap for the missing `wsbh`), but there's **no explicit
+  `-mips32` flag** — ISA rides on the `mips-mti-elf` default (can be r2).
+  Guard: `tools/check_forbidden_isa.sh` (in CI `build.yml`, report-only
+  until a clean baseline, then `FAIL_ON_OURS=1` gates our code). The host
+  `gcc -fsyntax-only` can't see this (no codegen).
 
 ### Diagnostic-test conventions (no *accessible* UART used today)
 
@@ -309,12 +314,9 @@ audsink → `minimodem`) or a CVBS visual console. No firmware change
 worth making until the pad is located.
 
 **No-solder alternative proven by UniFrog: the SDK "file UART"** —
-console drained to `/log.txt` on SD. Our DTS has `fileuart` disabled
-("creates a file but does not log"); UniFrog made it work with: lazy
-append after mount, `fsync()`+close per drain (never on every mount
-notification — competes with early SD probing), and **seek-to-end
-before every append** (HCRTOS FAT `O_APPEND` silently overwrites
-otherwise). Worth porting if the R08 tap proves inconvenient.
+console → `/log.txt` on SD (our `fileuart` node is disabled). Keys:
+lazy append after mount, `fsync()`+close per drain, and **seek-to-end
+before every append** (HCRTOS FAT `O_APPEND` silently overwrites).
 
 All three shim legs (video, audio, input) are otherwise confirmed on
 hardware; their proven sequences live in Working recipes. See Current
