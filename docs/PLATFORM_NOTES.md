@@ -36,8 +36,11 @@ The next milestone is integration, not discovery.
 - SoC: HiChip HC15xx (B210), MIPS32r1, monolithic FreeRTOS image — app
   and kernel share one address space; app code may call kernel
   functions directly (`cache_flush()`, `avsync_get_stc_ms()`, …).
-- RAM: 128 MB total; `mmz0` reserved zone ≈41 MB; general heap ≈86 MB
-  (DTS-derived estimates).
+  24.000 MHz main crystal beside the SoC (read from board photos).
+- RAM: **128 MB confirmed** — discrete SK hynix `H5PS1G63`-family DDR
+  (1 Gbit) next to the SoC, part marking read from board photos.
+  `mmz0` reserved zone ≈41 MB; general heap ≈86 MB (DTS-derived).
+- Board: silkscreen **`SF2000_V1.4`**, batch code `1523` (board photos).
 - Panel: ST7789V2, native 320×240 @ RGB565, **real refresh ≈49 Hz**
   (measured via vsync-locked flip loop: 49.0–49.2 fps, ±5 ms over 35
   windows). Not 60 Hz.
@@ -52,12 +55,13 @@ The next milestone is integration, not discovery.
   bit0 R, bit1 Y, bit2 X, bit3 L, bit4 A, bit5 B, bit6 SELECT,
   bit7 START, bit8 UP, bit9 DOWN, bit10 LEFT, bit11 RIGHT. Active-low on
   the wire; resting mask = `0x000`. See Working recipes for the scan.
-- The **thumbstick is digital and ganged to the direction bits**
-  (measured): rotating it produces exactly bits 8–11 (UP/DOWN/LEFT/
-  RIGHT), diagonals included (e.g. `0x900` = UP+RIGHT). It is **not** a
-  separate analog axis and does **not** use a second shifter — it shares
-  the d-pad's shift-register bits. So d-pad and stick are indistinguishable
-  in software (fine for a joypad shim; nothing extra to wire).
+  Physically corroborated by board photos: a 16-pin SOIC (74HC165-class
+  package; exact marking illegible) sits on the right button wing with
+  parallel traces fanning in from the button contacts.
+- The **thumbstick is digital and ganged to direction bits 8–11**
+  (measured; diagonals included, e.g. `0x900` = UP+RIGHT). Not analog,
+  no second shifter — indistinguishable from the d-pad in software, so
+  a joypad shim needs nothing extra.
 - Volume wheel is a separate analog path (attenuates speaker output
   directly; works today with no code).
 - Speaker: single. Driver-side mono downmix available
@@ -393,3 +397,7 @@ vs-60 fps-core timing question.
   console TX is configured on `PINPAD_R08` (R05 = RX, taken by the AV
   switch) — "no UART" corrected to "no accessible UART". UART tap
   deferred until the case is opened to find the R08 pad.
+- Board-photo review (no flash): 128 MB RAM confirmed (SK hynix
+  H5PS1G63, 1 Gbit DDR), 24 MHz crystal, board rev SF2000_V1.4, and a
+  16-pin SOIC shift register spotted on the button wing —
+  physical corroboration of the input mechanism.
