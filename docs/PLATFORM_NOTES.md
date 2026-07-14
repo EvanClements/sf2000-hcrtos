@@ -213,9 +213,11 @@ polls `state()` per frame → `RETRO_DEVICE_ID_JOYPAD_*`.
   logical shifts. Build is r1 (`CONFIG_CPU_MIPS32R1=y`; kernel ships a
   software bswap for the missing `wsbh`), but there's **no explicit
   `-mips32` flag** — ISA rides on the `mips-mti-elf` default (can be r2).
-  Guard: `tools/check_forbidden_isa.sh` (in CI `build.yml`, report-only
-  until a clean baseline, then `FAIL_ON_OURS=1` gates our code). The host
-  `gcc -fsyntax-only` can't see this (no codegen).
+  Guard: `tools/check_forbidden_isa.sh` in CI (`build.yml`) disassembles
+  the build and now **gates our code** (`FAIL_ON_OURS=1`). Baseline
+  2026-07-14 was clean — none of these mnemonics anywhere, incl. the
+  vendor blobs (so HiChip also builds r1). The host `gcc -fsyntax-only`
+  can't see this (no codegen).
 
 ### Diagnostic-test conventions (no *accessible* UART used today)
 
