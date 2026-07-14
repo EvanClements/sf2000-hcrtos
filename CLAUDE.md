@@ -24,9 +24,12 @@ before touching platform code.
   (`fb0_test.c`, `avinput_test.c`, `vidsink_test.c`), selected by the
   `#define RUN_*_TEST` block at the top of `main_sf2000.c` (exactly one
   = 1; all 0 restores stock boot video).
-- The device has **no UART**. Tests report via: on-screen/audible
+- No **accessible** UART today, so tests report via: on-screen/audible
   behavior, charging-LED blink codes (`PINPAD_L00`, low = on), and an
-  fsync'd log at `media/mmcblk0p2/<test>.log` on the SD card.
+  fsync'd log at `media/mmcblk0p2/<test>.log` on the SD card. (A real
+  UART1 TX is configured on `PINPAD_R08` and likely live at runtime, but
+  hasn't been physically tapped — see the UART lead in PLATFORM_NOTES; if
+  confirmed it replaces this loop.)
 - The human flashes `bisrv.asd`, runs the test, and reports what they
   saw/heard plus the log. Design one variable per flash cycle, make
   every subsystem's failure non-fatal, and put a decision tree for the

@@ -67,6 +67,18 @@ The next milestone is integration, not discovery.
   `PINPAD_L00`, low = on.
 - avsync STC clocks (both IDs) free-run from boot even with no audio
   playing; `avsync_set_stc_ms()` works when called directly.
+- **A/V jack (2.5 mm) = analog composite video + audio.** Composite
+  (CVBS) out is supported and configured: `DIS_DAC_CVBS` (`dis.h`),
+  DTS `cvbs-output = <1>` + `tvtype` (`sf2000_min.dts`). The display
+  path is switched to the jack by the **AV/LCD GPIO** `PINPAD_R05`
+  (`setUpPins()`: low = AV, high = LCD). Derived from source/DTS; not
+  yet exercised on device.
+- **A hardware UART console exists** (contra the old "no UART"
+  assumption — the issue is physical access, not absence): DTS `uart@1`
+  `okay` + `stdio`, TX on **`PINPAD_R08`**, RX on `PINPAD_R05` (but R05
+  is taken by the AV/LCD switch). `setUpPins()` leaves R08 alone, so
+  console `printf` should be live on R08 at TTL. Derived from
+  DTS/pinmux/`setUpPins()`, **unverified**; see the UART lead below.
 
 ## Working recipes (proven on hardware — copy these)
 
@@ -166,10 +178,12 @@ maps bits to `RETRO_DEVICE_ID_JOYPAD_*`.
   `components/prebuilts/sysroot/usr/lib/*.a` is the reconnaissance
   method that produced most closed-blob facts here.
 
-### Diagnostic-test conventions (no UART on the unit)
+### Diagnostic-test conventions (no *accessible* UART used today)
 
 - Result channels: the LCD/speaker itself; charging LED blink codes
-  (`PINPAD_L00`); fsync'd log at `media/mmcblk0p2/<test>.log`.
+  (`PINPAD_L00`); fsync'd log at `media/mmcblk0p2/<test>.log`. (A real
+  UART TX is configured on `PINPAD_R08` but not yet physically tapped —
+  see the UART investigation lead; if confirmed it replaces this loop.)
 - One variable per hardware round; make every leg non-fatal so one
   failed subsystem doesn't zero out coverage of the others (learned the
   hard way in avinput round 1).
@@ -259,11 +273,28 @@ usual candidate — unverified).
 
 ## Active investigation(s)
 
-None open. All three shim legs (video, audio, input) are confirmed on
-hardware; their proven sequences live in Working recipes. The project
-is at an integration milestone — see Current state for the next-step
-options and Open questions for the remaining unknowns (chiefly the
-49 Hz-panel-vs-60 fps-core timing question).
+### Hardware UART on `PINPAD_R08` (would replace the flash-and-read-SD loop)
+
+Hypothesis: a genuine serial console is already live and just needs a
+physical tap. Evidence (derived from DTS + HC15xx pinmux + `setUpPins()`,
+**not yet confirmed on hardware**): `uart@1` is `okay` and is `stdio`;
+its TX is `PINPAD_R08` (`PINMUX_R08_UART1_TX`); `setUpPins()` never
+reconfigures R08, so console `printf` output should be transmitting there
+at TTL levels. R05 (UART1 RX) is taken over as the AV/LCD switch, so
+input isn't available, but TX-only is enough to read boot/debug logs.
+
+Next probe (needs the case opened — deferred until then): locate the R08
+pad/test point on the PCB, attach a USB-TTL adapter (RX + GND) and try
+common bauds (115200 first). If boot text appears, this supersedes the
+LED-code + SD-log workflow for all future rounds. If R08 isn't
+reachable, fall back to soft-serial over the audio jack (FSK via audsink
+→ `minimodem`) or a visual console over CVBS. Not worth a firmware
+change until the pad is located.
+
+All three shim legs (video, audio, input) are otherwise confirmed on
+hardware; their proven sequences live in Working recipes. See Current
+state for integration next-steps and Open questions for the 49 Hz-panel-
+vs-60 fps-core timing question.
 
 ## Reference
 
@@ -357,3 +388,8 @@ options and Open questions for the remaining unknowns (chiefly the
 - `sf2000_input` module (no flash yet): scan packaged into a debounced
   ~60 Hz poll-thread with held-mask + edge API; `avinput_test.c`
   refactored to consume it. Pending on-hardware confirmation.
+- A/V-jack + UART code review (no flash): found composite (CVBS) out is
+  supported and switched to the jack by `PINPAD_R05`; and a real UART1
+  console TX is configured on `PINPAD_R08` (R05 = RX, taken by the AV
+  switch) — "no UART" corrected to "no accessible UART". UART tap
+  deferred until the case is opened to find the R08 pad.
