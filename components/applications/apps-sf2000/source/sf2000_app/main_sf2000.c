@@ -130,8 +130,8 @@ void setUpPins()
     gpio_configure(PINPAD_R07, GPIO_DIR_OUTPUT); //Speaker Disable
     gpio_set_output(PINPAD_R07, false); // high = disable, low = enable;
 
-    gpio_configure(PINPAD_R05, GPIO_DIR_OUTPUT); //AV / LCD switch
-    gpio_set_output(PINPAD_R05, false); // high = LCD, low = AV;
+    gpio_configure(PINPAD_R05, GPIO_DIR_OUTPUT); //LCD backlight gate (historic "AV/LCD switch" label was wrong)
+    gpio_set_output(PINPAD_R05, false); // low = backlight on, high = off; PWM_2 mux on this pad is the dimming path (PLATFORM_NOTES)
 
     gpio_configure(PINPAD_L00, GPIO_DIR_OUTPUT); //Charging LED
     gpio_set_output(PINPAD_L00, false); // high = off, low = on;
