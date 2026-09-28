@@ -26,6 +26,7 @@ jobs:
           test -s bisrv.asd
           ls -la bisrv.asd output/images/
 
+      # Artifacts count against the account's Actions storage quota; keep them short-lived.
       - name: Upload bisrv.asd
         if: always()
         uses: actions/upload-artifact@v4
@@ -33,6 +34,7 @@ jobs:
           name: bisrv.asd
           path: bisrv.asd
           if-no-files-found: error
+          retention-days: 14
 
       - name: Upload build images
         if: always()
@@ -41,6 +43,7 @@ jobs:
           name: build-images
           path: output/images/
           if-no-files-found: warn
+          retention-days: 3
 
       # buildSf.sh runs as root inside the container, so bl/ and output/
       # end up root-owned in the (host-mounted) workspace -- the runner's
