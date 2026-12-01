@@ -597,7 +597,14 @@ hcrtos {
 				* VPO_RGB_CLOCK_54M = 13,//H1600
 				* VPO_RGB_CLOCK_132M = 14,//H1600
 				*/
-				output-clock = <8>;
+				/*
+				 * PANEL-TIMING TEST (see docs/PLATFORM_NOTES.md): raised
+				 * from 8 (6.6 MHz -> 444*304 -> 48.9 Hz, our measured ~49)
+				 * to 9 (9 MHz -> 66.7 Hz) to match core refresh, per
+				 * UniFrog prior art. Totals unchanged (one variable).
+				 * Revert to <8> if the panel won't lock at 9 MHz.
+				 */
+				output-clock = <9>;
 
 				h-total-len = <444>;
 				v-total-len = <304>;

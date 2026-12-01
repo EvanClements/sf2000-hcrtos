@@ -26,6 +26,19 @@ jobs:
           test -s bisrv.asd
           ls -la bisrv.asd output/images/
 
+      # SF2000's HC15xx is MIPS32r1; a handful of r2 instructions trap or
+      # (rotr/rotrv) silently mis-execute on it -- see docs/PLATFORM_NOTES.md.
+      # Scans the built objects for them inside the container (where the MIPS
+      # toolchain lives). FAIL_ON_OURS=1 makes it a hard gate on OUR compiled
+      # code (a clean baseline was confirmed 2026-07-14, incl. vendor blobs);
+      # the prebuilt blobs are reported but never gated (we can't rebuild them).
+      - name: Scan for CPU-unsafe MIPS32r2 instructions
+        if: always()
+        run: |
+          docker run --rm -v "$PWD":/workspace -w /workspace \
+            -e FAIL_ON_OURS=1 \
+            sf2000-hcrtos-dev sh tools/check_forbidden_isa.sh
+
       - name: Upload bisrv.asd
         if: always()
         uses: actions/upload-artifact@v4

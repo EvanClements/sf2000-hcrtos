@@ -21,6 +21,14 @@
  * smem_len ~10.4 MB, every ioctl clean, colors visibly cycling. The
  * project has its video output path.
  *
+ * PANEL-TIMING REUSE (current round): this same phase-2 vsync-locked FPS
+ * loop is the verification for the DTS pixel-clock change (output-clock
+ * 8->9, 6.6->9 MHz; see docs/PLATFORM_NOTES.md). No code change was
+ * needed -- FBIO_WAITFORVSYNC paces to the panel's real refresh, so the
+ * logged FPS reports it directly: expect ~66.7 fps now (was ~49). A
+ * still-~49 reading means the clock change didn't take; a bad picture
+ * with ~66.7 fps means the panel won't cleanly lock at 9 MHz.
+ *
  * PHASE 2 (this build): what a libretro core actually needs --
  * double-buffered, vsync-paced animation. After two slow color cycles
  * (phase 1 behavior, ~16s, as a built-in regression check), switches to:
@@ -119,6 +127,7 @@ void fb0_test_run(void)
     g_log = fopen(LOG_PATH, "w");
 
     tlog("fb0_test: starting");
+    tlog("PANEL-TIMING ROUND: DTS output-clock=9 (9 MHz); phase-2 FPS should read ~66.7 (was ~49 at 6.6 MHz)");
     led_blink(1, 200, 200);
 
     int fd = open("/dev/fb0", O_RDWR);

@@ -15,20 +15,31 @@ bottom. Maintain this file per `.claude/skills/project-docs/SKILL.md`.
 | Audio out | ✅ confirmed on hardware | `/dev/audsink`, S16LE stereo 44.1 kHz push + `poll(POLLOUT)` backpressure |
 | Input | ✅ confirmed on hardware | 12-button parallel-load shift register scan (CLK=`PINPAD_L24`, PL=`PINPAD_L23`); full bit map + thumbstick behavior known |
 
-**All three shim legs (video, audio, input) are now proven on hardware.**
-The next milestone is integration, not discovery.
+**All three shim legs (video, audio, input) are proven on hardware.**
+The milestone is integration, not discovery.
 
-- ✅ Done: the scan is packaged as the reusable **`sf2000_input`**
-  module (see Working recipes); the thread/debounce wrapper is
-  **pending on-hardware confirmation** (`avinput_test.c` exercises it).
-- Next steps (pick one):
-  1. Flash the **panel-retiming answer from UniFrog prior art** (Open
-     question 1): RGB pixel clock 6.6 MHz → 9 MHz at the existing
-     444×304 totals gives ≈66.7 Hz (they ship it). One-variable DTS/
-     lcd-map test; verify with the fb0 vsync-lock loop.
-  2. Begin libretro core integration proper (static-linked core →
-     `retro_run()` → fb0/audsink/`sf2000_input`), following prior art's
-     `apps-sf2000` build structure (Reference).
+- **Active test (flashed next): panel retiming.** One DTS variable —
+  `de-engine` `VPInitInfo/rgb-cfg/timing-para/output-clock` `8`→`9`
+  (6.6 → 9 MHz), totals held at 444×304 → expected ≈66.7 Hz (was 48.9).
+  Selector `RUN_FB0_TEST`; its phase-2 vsync-locked loop logs FPS
+  directly (`FBIO_WAITFORVSYNC` paces to the real panel refresh).
+  Decision tree from `fb0_test.log` FPS + the screen:
+  - **~66–67 fps, animation smooth/tear-free** → retiming works; adopt
+    9 MHz as the panel default; 60 fps cores now fit under vsync with
+    headroom. (UniFrog also reports it cures a rolling-flicker artifact.)
+  - **~66–67 fps but tearing/rolling/artifacts** → clock applied, panel
+    marginal at 9 MHz on this unit; try tuning porch/sync lengths, else
+    revert to `<8>`.
+  - **still ~49 fps** → change didn't take (DTB not rebuilt, or
+    `output-clock` isn't the governing field); recheck the build.
+  - **blank/garbage screen, LED still cycling, log present** → panel
+    won't lock at 9 MHz; revert to `<8>` (non-destructive; device still
+    boots). 9 MHz not viable here as-is.
+  - **fast-blink fail code** → a setup ioctl failed; read the log's
+    `FAILED` line (unrelated to timing).
+- Deferred one round: **`sf2000_input` module** on-hardware confirmation
+  (`RUN_AVINPUT_TEST`), and libretro core integration
+  (static-link → `retro_run()` → fb0/audsink/`sf2000_input`).
 
 ## Hardware facts (all confirmed on device unless noted)
 
@@ -40,12 +51,11 @@ The next milestone is integration, not discovery.
   (1 Gbit) next to the SoC, part marking read from board photos.
   `mmz0` reserved zone ≈41 MB; general heap ≈86 MB (DTS-derived).
 - Board: silkscreen **`SF2000_V1.4`**, batch code `1523` (board photos).
-- Panel: ST7789V2, native 320×240 @ RGB565, **real refresh ≈49 Hz**
-  (measured via vsync-locked flip loop: 49.0–49.2 fps, ±5 ms over 35
-  windows). Explained by UniFrog prior art: 6.6 MHz RGB pixel clock over
-  444×304 line totals = 48.9 Hz; **the 9 MHz clock option at the same
-  totals gives ≈66.7 Hz** and also cures a rolling-flicker artifact
-  (their hardware; not yet flashed on ours).
+- Panel: ST7789V2, native 320×240 @ RGB565. Refresh set by DTS
+  `de-engine` `timing-para`: `output-clock` (pixel-clock enum) over
+  `h-total-len × v-total-len` (444×304). Measured ≈49 Hz at clock 6.6 MHz
+  (48.9 calc); **clock 9 MHz → ≈66.7 Hz** (being flashed — see Current
+  state; UniFrog runs 9 MHz and reports it also cures rolling flicker).
 - fb0 boot config is already 320×240 RGB565 (`r5/g6/b5`);
   `line_length = 640` (= 320×2, no row padding); `smem_len ≈ 10.4 MB`
   (~30 full frames); physical `smem_start` mapped kseg0/cached.
@@ -179,13 +189,10 @@ polls `state()` per frame → `RETRO_DEVICE_ID_JOYPAD_*`.
   (MIPS o32) — caused real visible side effects. Also `errno = 0`
   before each call you intend to log; stale errno misleads.
 - **`MMZ_FLUSH_CACHE` ioctl is not implemented** (`drivers/mmz/mmz.c`
-  falls through to error). Use `cache_flush()`/`cache_invalidate()`
-  from `cpu_func.h` directly (precedent: LVGL GE driver's `cacheflush`
-  macro). Needed after CPU writes before any hardware block reads the
-  memory.
+  errors). Use `cache_flush()`/`cache_invalidate()` from `cpu_func.h`
+  directly after CPU writes, before any hardware block reads the memory.
 - **`DIS_NOTIFY_VBLANK` is unusable from app context**: deterministic
-  `EPERM` (~11 ms) regardless of open mode or argument. Use fb0's
-  `FBIO_WAITFORVSYNC` instead — it works.
+  `EPERM` regardless of open mode/arg. Use fb0's `FBIO_WAITFORVSYNC`.
 - `avsync_pause_stc()` is declared in `avsync.h` but **exported by no
   blob** — calling it breaks the link.
 - `AUDSINK_IOCTL_SET_VOLUME` fails EFAULT with both pointer and direct
@@ -201,6 +208,16 @@ polls `state()` per frame → `RETRO_DEVICE_ID_JOYPAD_*`.
   not**: `nm --undefined-only` + `strings` on
   `components/prebuilts/sysroot/usr/lib/*.a` is the reconnaissance
   method that produced most closed-blob facts here.
+- **Unsafe MIPS32r2 instructions**: HC15xx is r1 with a buggy r2 subset
+  (UniFrog) — `seb/seh/wsbh/rdhwr` trap, `rotr/rotrv` silently run as
+  logical shifts. Build is r1 (`CONFIG_CPU_MIPS32R1=y`; kernel ships a
+  software bswap for the missing `wsbh`), but there's **no explicit
+  `-mips32` flag** — ISA rides on the `mips-mti-elf` default (can be r2).
+  Guard: `tools/check_forbidden_isa.sh` in CI (`build.yml`) disassembles
+  the build and now **gates our code** (`FAIL_ON_OURS=1`). Baseline
+  2026-07-14 was clean — none of these mnemonics anywhere, incl. the
+  vendor blobs (so HiChip also builds r1). The host `gcc -fsyntax-only`
+  can't see this (no codegen).
 
 ### Diagnostic-test conventions (no *accessible* UART used today)
 
@@ -299,12 +316,9 @@ audsink → `minimodem`) or a CVBS visual console. No firmware change
 worth making until the pad is located.
 
 **No-solder alternative proven by UniFrog: the SDK "file UART"** —
-console drained to `/log.txt` on SD. Our DTS has `fileuart` disabled
-("creates a file but does not log"); UniFrog made it work with: lazy
-append after mount, `fsync()`+close per drain (never on every mount
-notification — competes with early SD probing), and **seek-to-end
-before every append** (HCRTOS FAT `O_APPEND` silently overwrites
-otherwise). Worth porting if the R08 tap proves inconvenient.
+console → `/log.txt` on SD (our `fileuart` node is disabled). Keys:
+lazy append after mount, `fsync()`+close per drain, and **seek-to-end
+before every append** (HCRTOS FAT `O_APPEND` silently overwrites).
 
 All three shim legs (video, audio, input) are otherwise confirmed on
 hardware; their proven sequences live in Working recipes. See Current
@@ -318,17 +332,14 @@ vs-60 fps-core timing question.
   author). Working driver set, same monolithic-app architecture as
   ours:
   - `bnister/sf2000_hcrtos_RetroArch` branch `sf2000`: drivers —
-    `sf2000_gfx.c` (fb0 + hcge stretch-blit via `hcge/ge_api.h`,
-    `PHY_ADDR()` src+dst, `cache_flush` before blit, single front
-    buffer no vsync), `sf2000_audio.c` (`/dev/sndC0i2so`,
-    `SND_IOCTL_HW_PARAMS` S16LE/2ch, period 1536×4, XFER+poll),
-    `sf2000_joypad.c` (the shifter scan), `platform_sf2000.c`
-    (SD paths, `FRONTEND_ARCH_MIPS`, fake `sysconf()`).
+    `sf2000_gfx.c` (fb0 + hcge stretch-blit, `PHY_ADDR()`, front buffer
+    no vsync), `sf2000_audio.c` (`/dev/sndC0i2so`, period 1536×4),
+    `sf2000_joypad.c` (shifter scan), `platform_sf2000.c`.
   - `bnister/sf2000_hcrtos` branch `retroarch`: SDK side — RetroArch
     compiled into `apps-sf2000` via `CSRCS`→`obj-y`; `rarch_main` on a
     64 KB-stack pthread; cores link statically (`sf2000_hcrtos_tgbdual`
-    is a worked example). `sf2000_multicore` = stock-patching lineage.
-    GB300 is a sibling device. Community: vonmillhausen.github.io/sf2000.
+    example). `sf2000_multicore` = stock-patching lineage. GB300 is a
+    sibling device. Community: vonmillhausen.github.io/sf2000.
 - **Prior art — UniFrog (found, reviewed 2026-07):**
   github.com/axgdev/UniFrog — an *active, mature* native-hcrtos
   firmware with a MuOS-style frontend and **SD-loaded libretro core
@@ -340,64 +351,52 @@ vs-60 fps-core timing question.
   Findings already routed into this file: panel retiming (9 MHz →
   66.7 Hz), R05 = backlight + PWM2, audsink-volume answer + amp-gate
   order, CVBS recipe, file-UART logging, viddec DTS reservations,
-  usleep clock-scaling gotcha, `XADC8B_IN` battery lead. Not yet
-  mined: SCPU 198–918 MHz runtime profiles, GE benchmark numbers
-  (fill ~10× CPU; stretch ~360k counts/frame), MIPS32r2-subset
-  toolchain (`ext/ins/clz` work; `seb/seh/rotr` broken), wireless-
-  controller RF protocol (MSYSIO bit-bang, full init/poll/bit map
-  documented), SD bus profiles (`wide20` default), 512-byte audio
-  periods measured cheapest.
+  usleep clock-scaling gotcha, `XADC8B_IN` battery lead. Not yet mined
+  (fetch their `docs/` raw when needed): SCPU 198–918 MHz profiles, GE
+  benchmarks (fill ~10× CPU), MIPS32r2-subset toolchain (`seb/rotr`
+  broken), wireless-controller RF protocol (MSYSIO bit-bang, full bit
+  map), SD bus profiles, 512-byte audio periods cheapest.
 - POSIX/threading: FreeRTOS-Plus-POSIX already vendored with a HiChip
   port and enabled (`BR2_PACKAGE_PTHREAD=y`) — pthreads/semaphores/
   timers/mqueues work; no sockets, no full signals. Do not import
   another fork.
-- Device nodes: `/dev/fb0` (UI/our video; open `hc16xx_fb.c`),
-  `/dev/dis` (output stage: 4 hw layers MAIN/AUXP/GMAS/GMAF, window
-  on/off, layer blend order, screen info; open `O_RDWR`),
-  `/dev/audsink` (PCM push), `/dev/snd*` (lower-level PCM),
-  `/dev/mmz` + `mmz_*()` (DMA-capable allocator), `/dev/queryadc0`
-  (raw SAR-ADC), `/dev/vidsink` + `/dev/viddec` (closed decode/display
-  pipeline — parked). Headers: `components/kernel/source/include/uapi/hcuapi/`.
-- Open vs closed: kernel drivers listed above are source; all
-  decode/display-engine/audio-DSP internals are prebuilt blobs in
-  `components/prebuilts/sysroot/usr/lib/` (`libviddrv*.a`,
-  `libffplayer.a`, `libauddrv.a`, `libge.a`, …). Integration happens
-  against ioctl contracts + empirical testing only.
+- Device nodes: `/dev/fb0` (our video; `hc16xx_fb.c`), `/dev/dis`
+  (output stage: 4 hw layers, window on/off, screen info; `O_RDWR`),
+  `/dev/audsink` + `/dev/sndC0i2so` (PCM), `/dev/mmz`+`mmz_*()` (DMA
+  allocator), `/dev/ge` (2D accel), `/dev/pwm2` (backlight),
+  `/dev/queryadc0` (raw SAR-ADC), `/dev/vidsink`+`/dev/viddec` (closed
+  decode — parked). Headers: `.../uapi/hcuapi/`.
+- Open vs closed: kernel drivers are source; all decode/display-engine/
+  audio-DSP internals are prebuilt blobs in `components/prebuilts/
+  sysroot/usr/lib/` (`libviddrv*.a`, `libffplayer.a`, `libauddrv.a`,
+  `libge.a`). Integrate against ioctl contracts + empirical testing.
 - Pixel formats: `hcuapi/pixfmt.h` re-exports ffmpeg's `AVPixelFormat`
   (`FF_PIX_FMT_*`) plus native `HC_PIX_FMT_*`; fb layer formats in
   `hcuapi/fb.h` (`HCFB_FMT_*`).
 
 ## Open questions
 
-1. **49 Hz panel vs ~60 fps cores** — **answered by UniFrog prior art,
-   pending our flash**: RGB pixel clock 9 MHz at 444×304 totals ≈
-   66.7 Hz (49 Hz was the 6.6 MHz option). Remaining sub-question:
-   the exact clock/totals combo for ≈60 Hz vs vsync-pacing 60 fps
-   cores on a 66.7 Hz panel.
+1. **49 Hz panel vs ~60 fps cores** — retiming to 9 MHz/≈66.7 Hz is
+   **being flashed now** (Current state). Sub-question after it lands:
+   exact clock/totals for ≈60 Hz, vs pacing 60 fps cores on 66.7 Hz.
 2. ~~`AUDSINK_IOCTL_SET_VOLUME`~~ **Resolved (prior art):** unsupported
    ioctl; use `/dev/sndC0i2so` `SND_IOCTL_SET_VOLUME`/`SET_MUTE`
    (audio recipe step 6). Needs a one-time on-device check.
-3. hcge stretch-blit (both prior arts' scaler; UniFrog benchmarks say
-   GE fill ≈10× CPU fill): adopt for arbitrary core resolutions → fb0?
-   Open sub-question whether it can target the *back* buffer so we keep
-   our pan+vsync double buffering (bnister blits to the front; UniFrog's
-   presenter combines GE stretch + vsync + y-pan, so evidently yes).
-4. ~~What does the thumbstick connect to?~~ **Resolved (measured):**
-   digital, ganged to direction bits 8–11; not analog, no second
-   shifter. See Hardware facts.
-5. What does the SAR-ADC actually sense on this board? Battery-level
-   candidate now corroborated (`XADC8B_IN`/`VBAT` — see Dead ends);
-   still unverified here.
-6. SDL2 port: deferred; it would sit on exactly the fb0/audsink
-   integration already proven, so nothing done so far is wasted.
+3. hcge stretch-blit for arbitrary core resolutions → fb0 back buffer
+   (keeping our pan+vsync)? UniFrog's presenter combines GE stretch +
+   vsync + y-pan, so evidently yes; needs our own on-device check.
+4. ~~thumbstick~~ **Resolved:** digital, direction bits 8–11 (Hardware
+   facts).
+5. What does the SAR-ADC sense here? Battery candidate corroborated
+   (`XADC8B_IN`/`VBAT`, Dead ends); unverified.
+6. SDL2 port: deferred; sits on the proven fb0/audsink paths.
 
 ## History index (full narrative: `git log --follow -p docs/PLATFORM_NOTES.md`)
 
-- vidsink rounds 1–14 (parked): 1 gradient only; 2 cache+geometry; 3
-  window-enable → black/green; 4 double-buffer; 5 EOS/img-effect; 6–8
-  vblank pacing (EPERM); 9 fd-per-push; 10 fresh allocs (+speaker-noise
-  artifact); 11 IMG_SHOW_NORMAL; 12 avsync falsified + 2s-block found;
-  13 control run — nothing ever displayed; 14 VIDDEC_INIT hang.
+- vidsink rounds 1–14 (parked): gradient; cache+geometry; window-enable
+  → black/green; double-buffer; EOS/img-effect; vblank pacing (EPERM);
+  fd-per-push; fresh allocs; IMG_SHOW_NORMAL; avsync falsified +
+  2s-block; control run (nothing displayed); VIDDEC_INIT hang.
 - fb0: POC ✅ (first try), phase 2 double-buffer+vsync ✅ (49 fps).
 - avinput: 1 no input device, audio untested (test-design bug); 2 audio
   ✅ + SAR-ADC hypothesis; 3 query driver ported, value frozen; 4
@@ -426,3 +425,5 @@ vs-60 fps-core timing question.
   comment mislabel); audsink-volume mystery resolved (use snd ioctls);
   CVBS recipe; file-UART SD console lead; viddec DTS-reservation
   explanation for the round-14 hang; usleep clock-scaling gotcha.
+- Panel-retiming round (flashed next): DTS `output-clock` 8→9
+  (6.6→9 MHz), `RUN_FB0_TEST` reused to measure the new refresh.

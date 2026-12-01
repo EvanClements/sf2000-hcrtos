@@ -21,11 +21,13 @@
  * boot-video behavior. See the respective test sources /
  * docs/PLATFORM_NOTES.md for what these diagnostics are and how to read
  * their output (no UART on this unit -- LED blink codes + SD card log).
- * Current focus: RUN_AVINPUT_TEST, the last two shim legs (audio +
- * input), video having been confirmed working via RUN_FB0_TEST. */
+ * Current focus: RUN_FB0_TEST, reused this round to verify the 9 MHz
+ * panel-retiming DTS change (fb0_test's vsync-locked FPS loop should now
+ * read ~66.7 fps, was ~49). The sf2000_input module still awaits its own
+ * on-hardware round -- flip back to RUN_AVINPUT_TEST for that. */
 #define RUN_VIDSINK_TEST 0
-#define RUN_FB0_TEST 0
-#define RUN_AVINPUT_TEST 1
+#define RUN_FB0_TEST 1
+#define RUN_AVINPUT_TEST 0
 
 
 static void exit_console(int signo)
