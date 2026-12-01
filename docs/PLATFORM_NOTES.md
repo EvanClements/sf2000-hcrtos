@@ -14,6 +14,7 @@ bottom. Maintain this file per `.claude/skills/project-docs/SKILL.md`.
 | Video out | ✅ confirmed on hardware | `/dev/fb0`, 320×240 RGB565, double-buffered, vsync-paced, steady 49 fps |
 | Audio out | ✅ confirmed on hardware | `/dev/audsink`, S16LE stereo 44.1 kHz push + `poll(POLLOUT)` backpressure |
 | Input | ✅ confirmed on hardware | 12-button parallel-load shift register scan (CLK=`PINPAD_L24`, PL=`PINPAD_L23`); full bit map + thumbstick behavior known |
+| Libretro shim | ⏳ written, unflashed | `retro_shim.{c,h}` + `retro_test_core.{c,h}` (fb0/hcge + audsink + `sf2000_input`); `libretro.h` vendored |
 
 **All three shim legs (video, audio, input) are proven on hardware.**
 The milestone is integration, not discovery.
@@ -37,9 +38,28 @@ The milestone is integration, not discovery.
     boots). 9 MHz not viable here as-is.
   - **fast-blink fail code** → a setup ioctl failed; read the log's
     `FAILED` line (unrelated to timing).
+- **Deferred: `RUN_RETRO_TEST` — libretro shim first run.** `retro_shim.{c,h}`
+  (frontend bridge) and `retro_test_core.{c,h}` (minimal self-contained core:
+  animated 256×224 RGB565 pattern + 440 Hz tone; **A button shifts the palette**)
+  are written/committed; `libretro.h` vendored from libretro-common. Build wiring
+  is automatic (`sf2000.rtos.mk` globs `*.c` under `sf2000_app/`). Flash after
+  the panel-retiming round lands. Decision tree (behavioral; the harness only
+  `printf`s for now — no SD log/LED codes yet):
+  - **smooth full-screen pattern, steady 440 Hz tone, A button shifts palette**
+    → all three legs work through a real core; proceed to static-link a real
+    core (FCEUmm first, then gpSP).
+  - **pattern windowed/tiny/cropped or wrong colors** → stretch/format path
+    issue; log whether `hcge_open()` succeeded (GE vs CPU fallback) and check
+    the `hcge_state` src/dst surface setup vs `ge_api.h`.
+  - **no tone, or wrong pitch/noise** → audsink path; check the core rate vs
+    `AUDSINK_IOCTL_INIT` rate (44100), `SETDUPLICATE(MONO)`, and XFER
+    `poll(POLLOUT)` backpressure.
+  - **video/audio fine but A button does nothing** → input leg; `sf2000_input`
+    poll thread not started or `RETRO_DEVICE_ID_JOYPAD_*` mapping wrong.
+  - **crash/hang at startup** → a setup ioctl failed; add SD-log + LED-blink
+    reporting to `retro_test_run()` (mirror `fb0_test.c`) and re-flash.
 - Deferred one round: **`sf2000_input` module** on-hardware confirmation
-  (`RUN_AVINPUT_TEST`), and libretro core integration
-  (static-link → `retro_run()` → fb0/audsink/`sf2000_input`).
+  (`RUN_AVINPUT_TEST`).
 
 ## Hardware facts (all confirmed on device unless noted)
 
@@ -370,6 +390,10 @@ vs-60 fps-core timing question.
   audio-DSP internals are prebuilt blobs in `components/prebuilts/
   sysroot/usr/lib/` (`libviddrv*.a`, `libffplayer.a`, `libauddrv.a`,
   `libge.a`). Integrate against ioctl contracts + empirical testing.
+- Libretro integration (app code, open): `sf2000_app/retro_shim.{c,h}`
+  (frontend bridge), `sf2000_app/retro_test_core.{c,h}` (minimal core +
+  `retro_test_run()` harness), `sf2000_app/libretro.h` (vendored from
+  libretro-common). Selected by `RUN_RETRO_TEST` in `main_sf2000.c`.
 - Pixel formats: `hcuapi/pixfmt.h` re-exports ffmpeg's `AVPixelFormat`
   (`FF_PIX_FMT_*`) plus native `HC_PIX_FMT_*`; fb layer formats in
   `hcuapi/fb.h` (`HCFB_FMT_*`).
@@ -427,3 +451,7 @@ vs-60 fps-core timing question.
   explanation for the round-14 hang; usleep clock-scaling gotcha.
 - Panel-retiming round (flashed next): DTS `output-clock` 8→9
   (6.6→9 MHz), `RUN_FB0_TEST` reused to measure the new refresh.
+- libretro shim (no flash): `retro_shim.{c,h}` frontend bridge (fb0/hcge +
+  audsink + `sf2000_input`), `retro_test_core.{c,h}` minimal core, vendored
+  `libretro.h`; `RUN_RETRO_TEST` selector added. Build wiring automatic via
+  `*.c` glob.
