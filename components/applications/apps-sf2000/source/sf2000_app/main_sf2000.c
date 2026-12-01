@@ -16,6 +16,7 @@
 #include "vidsink_test.h"
 #include "fb0_test.h"
 #include "avinput_test.h"
+#include "retro_test_core.h"
 
 /* Test selector -- at most one should be 1; all 0 restores normal
  * boot-video behavior. See the respective test sources /
@@ -24,10 +25,12 @@
  * Current focus: RUN_FB0_TEST, reused this round to verify the 9 MHz
  * panel-retiming DTS change (fb0_test's vsync-locked FPS loop should now
  * read ~66.7 fps, was ~49). The sf2000_input module still awaits its own
- * on-hardware round -- flip back to RUN_AVINPUT_TEST for that. */
+ * on-hardware round -- flip back to RUN_AVINPUT_TEST for that.
+ * RUN_RETRO_TEST exercises the libretro shim + test core end-to-end. */
 #define RUN_VIDSINK_TEST 0
 #define RUN_FB0_TEST 1
 #define RUN_AVINPUT_TEST 0
+#define RUN_RETRO_TEST 0
 
 
 static void exit_console(int signo)
@@ -188,6 +191,8 @@ void * main_sf2000(void *arg)
     fb0_test_run(); /* does not return */
 #elif RUN_VIDSINK_TEST
     vidsink_test_run(); /* does not return */
+#elif RUN_RETRO_TEST
+    retro_test_run(); /* does not return */
 #else
     playVideo();
 #endif
