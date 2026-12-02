@@ -33,7 +33,7 @@
 #define RUN_AVINPUT_TEST 0
 #define RUN_RETRO_TEST 0
 #define RUN_RETRO_FCEUMM 1
-#define RETRO_ROM_PATH "/mnt/sda1/game.nes"
+#define RETRO_ROM_PATH "/mnt/sda1/ROMs/nes/game.nes"
 
 
 static void exit_console(int signo)

@@ -5,22 +5,87 @@
  * linked-in core (the test core when built without FCEUmm, or FCEUmm when
  * BR2_PACKAGE_LIBRETRO_FCEUMM=y), loads a game, and runs the
  * retro_run() -> retro_shim_present() loop forever.
+ *
+ * Diagnostics follow the project convention (no accessible UART): an fsync'd
+ * log at media/mmcblk0p2/retro_test.log plus charging-LED blink codes on
+ * PINPAD_L00 (low = on):
+ *   1 blink  -- starting
+ *   2 blinks -- shim initialized (fb0 + audsink + input)
+ *   3 blinks -- core init + ROM loaded
+ *   solid on -- run loop alive
+ *   fast blink forever -- a setup step failed; read the log's FAILED line
  */
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+
+#include <hcuapi/gpio.h>
+#include <hcuapi/pinpad.h>
 
 #include "libretro.h"
 #include "retro_shim.h"
 
+#define LOG_PATH "media/mmcblk0p2/retro_test.log"
+
+static FILE *g_log;
+
+static void tlog(const char *msg)
+{
+    printf("[retro] %s\n", msg);
+    if (g_log) {
+        fprintf(g_log, "%s\n", msg);
+        fflush(g_log);
+        fsync(fileno(g_log));
+    }
+}
+
+static void led_set(bool on)
+{
+    gpio_configure(PINPAD_L00, GPIO_DIR_OUTPUT);
+    gpio_set_output(PINPAD_L00, !on);   /* low = on */
+}
+
+static void led_blink(int times, int on_ms, int off_ms)
+{
+    for (int i = 0; i < times; i++) {
+        led_set(true);
+        usleep(on_ms * 1000);
+        led_set(false);
+        usleep(off_ms * 1000);
+    }
+}
+
+static void fail(const char *step, int err)
+{
+    char buf[128];
+    snprintf(buf, sizeof(buf), "FAILED at: %s (errno=%d)", step, err);
+    tlog(buf);
+    while (1) {
+        led_blink(1, 100, 100);
+    }
+}
+
 void retro_main_run(const char *rom_path)
 {
     retro_shim_t *shim = NULL;
+    char buf[256];
 
-    printf("[retro] init shim\n");
+    led_set(false);
+    g_log = fopen(LOG_PATH, "w");
+    tlog("retro_main: starting");
+    led_blink(1, 200, 200);
+
+    snprintf(buf, sizeof(buf), "rom_path=%s", rom_path ? rom_path : "(null)");
+    tlog(buf);
+
     if (retro_shim_init(&shim) != 0) {
-        printf("[retro] retro_shim_init failed\n");
-        return;
+        fail("retro_shim_init", errno);
     }
+    tlog("shim initialized (fb0 + audsink + input)");
+    led_blink(2, 200, 200);
 
     retro_shim_install(shim);
 
@@ -31,13 +96,16 @@ void retro_main_run(const char *rom_path)
     game.path = rom_path;   /* NULL is fine for the test core */
 
     if (!retro_load_game(&game)) {
-        printf("[retro] retro_load_game failed (path=%s)\n",
-               rom_path ? rom_path : "(null)");
-        retro_shim_deinit(shim);
-        return;
+        snprintf(buf, sizeof(buf), "retro_load_game failed (path=%s)",
+                 rom_path ? rom_path : "(null)");
+        tlog(buf);
+        fail("retro_load_game", -1);
     }
+    tlog("core init + ROM loaded");
+    led_blink(3, 200, 200);
 
-    printf("[retro] running (rom=%s)\n", rom_path ? rom_path : "(test pattern)");
+    tlog("entering run loop");
+    led_set(true);   /* solid on: loop alive */
 
     while (1) {
         retro_run();               /* core -> video_refresh + audio_batch */
