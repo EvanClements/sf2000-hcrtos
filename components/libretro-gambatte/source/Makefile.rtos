@@ -1,0 +1,76 @@
+#
+# Makefile.rtos -- build libretro-gambatte as a static lib for hcrtos.
+# Runs in the build dir where this component's source/ has been rsynced.
+# Source list mirrors upstream Makefile.common (STATIC_LINKING=0).
+#
+AR      = $(TARGET_CROSS)ar
+CC      = $(TARGET_CROSS)gcc
+CXX     = $(TARGET_CROSS)g++
+INSTALL = install
+
+# TARGET_CFLAGS carries the staging include paths, -mips2 -msoft-float -EL
+# -G0, and the hcrtos toolchain flags.
+CFLAGS   += $(TARGET_CFLAGS) -w -D__HCRTOS__=1
+CXXFLAGS += $(TARGET_CFLAGS) -w -D__HCRTOS__=1 -fno-exceptions -fno-rtti -std=c++98
+
+DEFINES := -D__LIBRETRO__ -DHAVE_STDINT_H -DHAVE_INTTYPES_H \
+	-DCC_RESAMPLER_NO_HIGHPASS -DVIDEO_RGB565
+
+INCS := -Ilibgambatte/src -Ilibgambatte/include -Icommon \
+	-Ilibgambatte/libretro -Ilibgambatte/libretro-common/include
+
+CFLAGS   += $(DEFINES) $(INCS)
+CXXFLAGS += $(DEFINES) $(INCS)
+
+LC = libgambatte/libretro-common
+
+CSRC := libgambatte/libretro/gambatte_log.c \
+	libgambatte/libretro/blipper.c \
+	libgambatte/libretro/cc_resampler.c
+CSRC += $(LC)/compat/compat_posix_string.c $(LC)/compat/compat_snprintf.c \
+	$(LC)/compat/compat_strcasestr.c $(LC)/compat/compat_strl.c \
+	$(LC)/compat/fopen_utf8.c $(LC)/encodings/encoding_utf.c \
+	$(LC)/file/file_path.c $(LC)/file/file_path_io.c \
+	$(LC)/streams/file_stream.c $(LC)/streams/file_stream_transforms.c \
+	$(LC)/string/stdstring.c $(LC)/time/rtime.c $(LC)/vfs/vfs_implementation.c
+
+CXXSRC := libgambatte/src/bootloader.cpp libgambatte/src/cpu.cpp \
+	libgambatte/src/gambatte.cpp libgambatte/src/initstate.cpp \
+	libgambatte/src/interrupter.cpp libgambatte/src/interruptrequester.cpp \
+	libgambatte/src/gambatte-memory.cpp libgambatte/src/sound.cpp \
+	libgambatte/src/statesaver.cpp libgambatte/src/tima.cpp \
+	libgambatte/src/video.cpp libgambatte/src/video_libretro.cpp \
+	libgambatte/src/mem/cartridge.cpp libgambatte/src/mem/cartridge_libretro.cpp \
+	libgambatte/src/mem/huc3.cpp libgambatte/src/mem/memptrs.cpp \
+	libgambatte/src/mem/rtc.cpp \
+	libgambatte/src/sound/channel1.cpp libgambatte/src/sound/channel2.cpp \
+	libgambatte/src/sound/channel3.cpp libgambatte/src/sound/channel4.cpp \
+	libgambatte/src/sound/duty_unit.cpp libgambatte/src/sound/envelope_unit.cpp \
+	libgambatte/src/sound/length_counter.cpp \
+	libgambatte/src/video/ly_counter.cpp libgambatte/src/video/lyc_irq.cpp \
+	libgambatte/src/video/next_m0_time.cpp libgambatte/src/video/ppu.cpp \
+	libgambatte/src/video/sprite_mapper.cpp \
+	libgambatte/libretro/libretro.cpp
+
+COBJS    = $(CSRC:.c=.o)
+CXXOBJS  = $(CXXSRC:.cpp=.o)
+TARGET   = libgambatte.a
+
+all: $(TARGET)
+
+$(TARGET): $(COBJS) $(CXXOBJS)
+	$(AR) rcs $@ $(COBJS) $(CXXOBJS)
+
+%.o: %.c
+	$(CC) -c -o $@ $< $(CFLAGS)
+
+%.o: %.cpp
+	$(CXX) -c -o $@ $< $(CXXFLAGS)
+
+install:
+	$(INSTALL) -D -m 777 $(TARGET) $(STAGING_DIR)/usr/lib/$(TARGET)
+
+clean:
+	rm -f $(COBJS) $(CXXOBJS) $(TARGET)
+
+.PHONY: all install clean

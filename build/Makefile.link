@@ -36,6 +36,12 @@ wholearchivelibs-$(BR2_PACKAGE_PREBUILTS_LIBDSC) += -ldsc
 wholearchivelibs-$(BR2_PACKAGE_CMDS) += -lcmds
 wholearchivelibs-$(BR2_PACKAGE_LVGL) += -llvgl_app
 wholearchivelibs-$(BR2_PACKAGE_LIBRETRO_FCEUMM) += -lfceumm
+wholearchivelibs-$(BR2_PACKAGE_LIBRETRO_GAMBATTE) += -lgambatte
+# C++ runtime for C++ cores; libstdc++/libsupc++ live outside ld's default
+# search path, in the -mips2 -EL -msoft-float multilib dir. Path is pinned by
+# the devcontainer (Codescape GNU Tools 2019.09-03-2).
+LIBRETRO_LIBSTDCXX_DIR = /opt/mips32-mti-elf/2019.09-03-2/mips-mti-elf/lib/mips2/el/sof
+ldlibs-$(BR2_PACKAGE_LIBRETRO_GAMBATTE) += $(LIBRETRO_LIBSTDCXX_DIR)/libstdc++.a $(LIBRETRO_LIBSTDCXX_DIR)/libsupc++.a
 wholearchivelibs-$(BR2_PACKAGE_MEMTESTER) += -lmemtester
 
 wholearchivelibs-$(BR2_PACKAGE_PREBUILTS_MP3DEC) += -lmp3nddec -lmp3

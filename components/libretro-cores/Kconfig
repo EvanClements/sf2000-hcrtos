@@ -1,0 +1,22 @@
+comment "libretro cores (static, choose exactly one)"
+
+choice
+	prompt "Static libretro core"
+	depends on BR2_PACKAGE_APPS_SF2000
+	default BR2_PACKAGE_LIBRETRO_FCEUMM
+
+config BR2_PACKAGE_LIBRETRO_FCEUMM
+	bool "fceumm (NES/Famicom)"
+	help
+	  FCEUmm (FCE Ultra mappers modified) NES/Famicom emulator as a
+	  statically linked libretro core. Provides the libretro retro_*
+	  symbols; the SF2000 app's retro_main harness drives it through
+	  retro_shim (fb0/audsink/sf2000_input).
+
+config BR2_PACKAGE_LIBRETRO_GAMBATTE
+	bool "gambatte (Game Boy / Game Boy Color)"
+	help
+	  Gambatte GB/GBC emulator as a statically linked libretro core.
+	  C++ core (built -fno-exceptions -fno-rtti), RGB565 output.
+
+endchoice

@@ -7,7 +7,7 @@
  *
  * This file only defines the libretro core API (the retro_* symbols a
  * frontend calls). The harness lives in retro_main.c. When a real core is
- * statically linked (BR2_PACKAGE_LIBRETRO_FCEUMM=y -> -DHAVE_FCEUMM), this
+ * statically linked (any BR2_PACKAGE_LIBRETRO_* -> -DHAVE_REAL_CORE), this
  * file compiles to nothing so its retro_* symbols don't collide with the
  * real core's.
  */
@@ -18,7 +18,7 @@
 
 #include "libretro.h"
 
-#ifndef HAVE_FCEUMM
+#ifndef HAVE_REAL_CORE
 
 #define CORE_W  256
 #define CORE_H  224
@@ -134,4 +134,4 @@ void retro_run(void)
     frame_no++;
 }
 
-#endif /* !HAVE_FCEUMM */
+#endif /* !HAVE_REAL_CORE */

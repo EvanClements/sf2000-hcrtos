@@ -33,8 +33,8 @@ ifeq ($(BR2_PACKAGE_PREBUILTS_FFPLAYER),y)
 	cflags-y += -DSUPPORT_FFPLAYER
 endif
 
-ifeq ($(BR2_PACKAGE_LIBRETRO_FCEUMM),y)
-	cflags-y += -DHAVE_FCEUMM
+ifneq ($(BR2_PACKAGE_LIBRETRO_FCEUMM)$(BR2_PACKAGE_LIBRETRO_GAMBATTE),)
+	cflags-y += -DHAVE_REAL_CORE
 endif
 
 all : $(target-y).bin FORCE

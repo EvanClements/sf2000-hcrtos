@@ -28,6 +28,10 @@
 #include "libretro.h"
 #include "retro_shim.h"
 
+/* C++ ABI symbol normally supplied by crtbegin.o; the hcrtos app links with
+ * raw ld (no crtbegin/crtend), so provide it here for C++ cores (Gambatte). */
+void *__dso_handle;
+
 #define LOG_PATH "media/mmcblk0p2/retro_test.log"
 
 static FILE *g_log;

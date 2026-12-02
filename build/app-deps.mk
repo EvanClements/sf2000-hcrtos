@@ -15,6 +15,7 @@ apps_deps-$(BR2_PACKAGE_AD6956F) += ad6956f
 apps_deps-$(BR2_PACKAGE_AC6955F) += ac6955f
 apps_deps-$(BR2_PACKAGE_LIBLVGL) += liblvgl
 apps_deps-$(BR2_PACKAGE_LIBRETRO_FCEUMM) += libretro-fceumm
+apps_deps-$(BR2_PACKAGE_LIBRETRO_GAMBATTE) += libretro-gambatte
 apps_deps-$(BR2_PACKAGE_LIBDSC) += libdsc
 apps_deps-$(BR2_PACKAGE_LIBGE) += libge
 apps_deps-$(BR2_PACKAGE_LIBNTFS) += libntfs
