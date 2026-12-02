@@ -1,0 +1,537 @@
+==================================================
+STRING: "%sRun Maincode"
+  at 81022cf0
+  xref from 81003d2c  func=FUN_81003d14 @ 81003d14
+  ---- decompile FUN_81003d14 ----
+
+void FUN_81003d14(void)
+
+{
+  FUN_8101aa50(s__sRun_Maincode__main_entry___0x__81022cf0,s__INFO__81022964,0x80000200);
+  FUN_81004014();
+  FUN_81019888();
+  FUN_810031d4(0x80000200);
+  return;
+}
+
+
+  ---- end ----
+==================================================
+STRING: "%sCRC error"
+  at 810229ec
+  xref from 810038a8  func=FUN_81003838 @ 81003838
+  ---- decompile FUN_81003838 ----
+
+/* WARNING: Removing unreachable block (ram,0x810038f8) */
+
+undefined4 FUN_81003838(uint param_1,uint param_2,int param_3)
+
+{
+  int iVar1;
+  int iVar2;
+  undefined4 uVar3;
+  int unaff_gp;
+  uint uVar4;
+  
+  iVar1 = FUN_81003658();
+  uVar3 = 0xffffffff;
+  if (param_2 < 0x4000001) {
+    if ((param_1 & 0xa0000000) == 0xa0000000) {
+      FUN_81003320(param_1,param_2);
+    }
+    iVar2 = FUN_810037ec(0xffffffff,param_1,param_2);
+    if (param_3 == iVar2) {
+      FUN_8101aa50(s__sCRC_check_pass___81022a24,s__INFO__81022964);
+      uVar3 = 0;
+    }
+    else {
+      FUN_8101aa50(s__sCRC_error______correct_0x_x__c_810229ec,s__ERR__81022a1c,param_3,iVar2);
+      uVar3 = 0xfffffffe;
+    }
+    iVar2 = FUN_81003658();
+    uVar4 = *(uint *)(unaff_gp + -0x7ec0) / 2000;
+    if (uVar4 == 0) {
+      trap(7);
+    }
+    FUN_8101aa50(s__scrc_cost____u_ms_81022a3c,s__INFO__81022964,(uint)(iVar2 - iVar1) / uVar4);
+  }
+  return uVar3;
+}
+
+
+  ---- end ----
+==================================================
+STRING: "%smagic number error"
+  at 81022e90
+  xref from 81003ed4  func=FUN_81003d68 @ 81003d68
+  ---- decompile FUN_81003d68 ----
+
+/* WARNING: Removing unreachable block (ram,0x81003e88) */
+/* WARNING: Removing unreachable block (ram,0x81003f78) */
+/* WARNING: Globals starting with '_' overlap smaller symbols at the same address */
+
+void FUN_81003d68(void)
+
+{
+  undefined4 uVar1;
+  undefined4 uVar2;
+  int iVar3;
+  int iVar4;
+  int iVar5;
+  int unaff_gp;
+  uint uVar6;
+  int local_20 [2];
+  
+  local_20[0] = 0;
+  iVar3 = FUN_81003658();
+  FUN_810036c0();
+  _DAT_b88004e4 = _DAT_b88004e4 | 0x200;
+  _DAT_b88004e8 = _DAT_b88004e8 | 2;
+  FUN_81003680();
+  FUN_8101aa50(s__s_Hichip_Bootloader___s_ver__s_81022d80,s__INFO__81022964,s_ICGPAD_81022da8,
+               s_1_0_2_81022db0);
+  FUN_8101aa50(s__s____Compile_Time___s____s_81022db8,s__INFO__81022964,s_Jan_15_2022_81022dd8,
+               s_10_41_59_81022de4);
+  FUN_81003754();
+  iVar4 = FUN_81007c98();
+  if (iVar4 != 0) {
+    FUN_8101aa50(s__serror_when_sd_init__please_che_81022df0,s__ERR__81022a1c);
+    do {
+                    /* WARNING: Do nothing block with infinite loop */
+    } while( true );
+  }
+  FUN_8101acb8(0);
+  iVar4 = FUN_81003658();
+  iVar5 = FUN_8100394c(&DAT_a0000200,local_20);
+  if (iVar5 == 0) {
+    iVar5 = FUN_81003658();
+    uVar6 = *(uint *)(unaff_gp + -0x7ec0) / 2000;
+    if (uVar6 == 0) {
+      trap(7);
+    }
+    FUN_8101aa50(s__sRead_FW_cost____u_ms_81022e74,s__INFO__81022964,(uint)(iVar5 - iVar4) / uVar6);
+    uVar2 = _DAT_a000038c;
+    uVar1 = _DAT_a0000384;
+    if (_DAT_a0000200 == 0x4746434c) {
+      FUN_81003ce0(0xa0f00000,&DAT_a0000200,0x200);
+      FUN_81003ce0(&DAT_a0000200,0xa0000400,local_20[0] + -0x200);
+      iVar4 = FUN_81003838(0x80000200,uVar1,uVar2);
+      if (iVar4 == 0) {
+        iVar4 = FUN_81003658();
+        uVar6 = *(uint *)(unaff_gp + -0x7ec0) / 2000;
+        if (uVar6 == 0) {
+          trap(7);
+        }
+        FUN_8101aa50(s__sbootloader_cost____u_ms_81022ed8,s__INFO__81022964,
+                     (uint)(iVar4 - iVar3) / uVar6);
+        FUN_81003d14();
+      }
+      else {
+        FUN_8101aa50(s__sCRC_check_error____81022ec0,s__ERR__81022a1c);
+      }
+    }
+    else {
+      FUN_8101aa50(s__smagic_number_error______please_81022e90,s__ERR__81022a1c,
+                   s_0_BIOS_bisrv_asd_81022b78);
+    }
+  }
+  else {
+    FUN_8101aa50(s__scannot_find_emulator_firmware_81022e1c,s__ERR__81022a1c);
+  }
+  FUN_8101aa50(s__sWaiting_for_the_USB_cable_to_b_81022e40,s__INFO__81022964);
+  FUN_81007de0();
+  FUN_8101aa50(s__sPlease_burn_firmware_to_SD_Car_81022ef4,s__INFO__81022964);
+  FUN_8100f398();
+  do {
+                    /* WARNING: Do nothing block with infinite loop */
+  } while( true );
+}
+
+
+  ---- end ----
+==================================================
+STRING: "%sReading upgrade file"
+  at 81022ba8
+  xref from 81003b88  func=FUN_8100394c @ 8100394c
+  ---- decompile FUN_8100394c ----
+
+undefined4 FUN_8100394c(int param_1,uint *param_2)
+
+{
+  int iVar1;
+  undefined4 uVar2;
+  uint uVar3;
+  uint uVar4;
+  undefined1 auStackX_0 [16];
+  undefined1 auStack_638 [80];
+  undefined1 auStack_5e8 [592];
+  undefined1 auStack_398 [16];
+  uint local_388;
+  undefined1 auStack_148 [12];
+  byte local_13c;
+  char local_12e [262];
+  uint local_28 [2];
+  
+  iVar1 = FUN_8101f044(auStack_5e8,&DAT_81022afc,0);
+  uVar2 = 0xffffffff;
+  if (iVar1 == 0) {
+    iVar1 = FUN_8101fab0(auStack_638,s_0_BIOS_81022b00);
+    if (iVar1 != 0) {
+      FUN_8101aa50(s__scannot_open_dir_____s__error_n_81022b28,s__ERR__81022a1c,s_0_BIOS_81022b00,
+                   iVar1);
+      FUN_8101fab0(auStack_638,&DAT_81022afc);
+    }
+    FUN_8101aa50(s__sopen_dir__s__successfully_81022b08,s__INFO__81022964,s_0_BIOS_81022b00);
+    while ((iVar1 = FUN_8101fbc8(auStack_638,auStack_148), iVar1 == 0 && (local_12e[0] != '\0'))) {
+      FUN_8101aa50(s__s_c_c_c_c_c__s_81022b50,s__INFO__81022964,
+                   (-(uint)((local_13c & 0x10) == 0) & 0xffffffe9) + 0x44,
+                   (-(uint)((local_13c & 1) == 0) & 0xffffffdb) + 0x52,
+                   (-(uint)((local_13c & 2) == 0) & 0xffffffe5) + 0x48,
+                   (-(uint)((local_13c & 4) == 0) & 0xffffffda) + 0x53,
+                   (-(uint)((local_13c & 0x20) == 0) & 0xffffffec) + 0x41,local_12e);
+      if (auStackX_0 == (undefined1 *)0x12e) {
+        FUN_8101aa50(s__sno_file_name_81022b64,s__ERR__81022a1c);
+      }
+    }
+    FUN_81020300(auStack_638);
+    iVar1 = FUN_8101f0d4(auStack_398,s_0_BIOS_bisrv_asd_81022b78,1);
+    if (iVar1 == 0 || iVar1 == 8) {
+      if (local_388 < 0xf00001) {
+        FUN_8101aa50(s__sReading_upgrade_file___s_____u_81022ba8,s__INFO__81022964,
+                     s_0_BIOS_bisrv_asd_81022b78,local_388);
+        uVar4 = local_388 & 0x3fffff;
+        *param_2 = 0;
+        uVar3 = 0;
+        if (local_388 >> 0x16 != 0) {
+          iVar1 = 0;
+          do {
+            iVar1 = FUN_8101f548(auStack_398,iVar1 + param_1,0x400000,local_28);
+            if ((iVar1 != 0) || (local_28[0] != 0x400000)) {
+              FUN_8101aa50(s__sread__s_fail___u_____81022c24,s__ERR__81022a1c,
+                           s_0_BIOS_bisrv_asd_81022b78,local_28[0]);
+              return 0xffffffff;
+            }
+            *param_2 = *param_2 + 0x400000;
+            uVar3 = uVar3 + 1;
+            iVar1 = uVar3 * 0x400000;
+          } while (uVar3 < local_388 >> 0x16);
+        }
+        if (uVar4 == 0) {
+          uVar3 = *param_2;
+        }
+        else {
+          iVar1 = FUN_8101f548(auStack_398,uVar3 * 0x400000 + param_1,uVar4,local_28);
+          if ((iVar1 != 0) || (local_28[0] != uVar4)) {
+            FUN_8101aa50(s__sread__s_fail___u_____81022c24,s__ERR__81022a1c,
+                         s_0_BIOS_bisrv_asd_81022b78,local_28[0]);
+            return 0xffffffff;
+          }
+          *param_2 = *param_2 + local_28[0];
+          uVar3 = *param_2;
+        }
+        if (uVar3 != local_388) {
+          FUN_8101aa50(s__sf_read_fail__acctually_read_____81022c40,s__ERR__81022a1c);
+        }
+        FUN_8101fa70(auStack_398);
+        uVar2 = 0;
+      }
+      else {
+        FUN_8101aa50(s__sNot_support_reading_firmware_f_81022bd8,s__ERR__81022a1c);
+        uVar2 = 0xffffffff;
+      }
+    }
+    else {
+      FUN_8101aa50(s__sNo_Upgrade_file_____s_81022b8c,s__ERR__81022a1c,s_0_BIOS_bisrv_asd_81022b78);
+      uVar2 = 0xffffffff;
+    }
+  }
+  return uVar2;
+}
+
+
+  ---- end ----
+==================================================
+STRING: "%sRead FW cost"
+  at 81022e74
+  xref from 81003ea4  func=FUN_81003d68 @ 81003d68
+  ---- decompile FUN_81003d68 ----
+
+/* WARNING: Removing unreachable block (ram,0x81003e88) */
+/* WARNING: Removing unreachable block (ram,0x81003f78) */
+/* WARNING: Globals starting with '_' overlap smaller symbols at the same address */
+
+void FUN_81003d68(void)
+
+{
+  undefined4 uVar1;
+  undefined4 uVar2;
+  int iVar3;
+  int iVar4;
+  int iVar5;
+  int unaff_gp;
+  uint uVar6;
+  int local_20 [2];
+  
+  local_20[0] = 0;
+  iVar3 = FUN_81003658();
+  FUN_810036c0();
+  _DAT_b88004e4 = _DAT_b88004e4 | 0x200;
+  _DAT_b88004e8 = _DAT_b88004e8 | 2;
+  FUN_81003680();
+  FUN_8101aa50(s__s_Hichip_Bootloader___s_ver__s_81022d80,s__INFO__81022964,s_ICGPAD_81022da8,
+               s_1_0_2_81022db0);
+  FUN_8101aa50(s__s____Compile_Time___s____s_81022db8,s__INFO__81022964,s_Jan_15_2022_81022dd8,
+               s_10_41_59_81022de4);
+  FUN_81003754();
+  iVar4 = FUN_81007c98();
+  if (iVar4 != 0) {
+    FUN_8101aa50(s__serror_when_sd_init__please_che_81022df0,s__ERR__81022a1c);
+    do {
+                    /* WARNING: Do nothing block with infinite loop */
+    } while( true );
+  }
+  FUN_8101acb8(0);
+  iVar4 = FUN_81003658();
+  iVar5 = FUN_8100394c(&DAT_a0000200,local_20);
+  if (iVar5 == 0) {
+    iVar5 = FUN_81003658();
+    uVar6 = *(uint *)(unaff_gp + -0x7ec0) / 2000;
+    if (uVar6 == 0) {
+      trap(7);
+    }
+    FUN_8101aa50(s__sRead_FW_cost____u_ms_81022e74,s__INFO__81022964,(uint)(iVar5 - iVar4) / uVar6);
+    uVar2 = _DAT_a000038c;
+    uVar1 = _DAT_a0000384;
+    if (_DAT_a0000200 == 0x4746434c) {
+      FUN_81003ce0(0xa0f00000,&DAT_a0000200,0x200);
+      FUN_81003ce0(&DAT_a0000200,0xa0000400,local_20[0] + -0x200);
+      iVar4 = FUN_81003838(0x80000200,uVar1,uVar2);
+      if (iVar4 == 0) {
+        iVar4 = FUN_81003658();
+        uVar6 = *(uint *)(unaff_gp + -0x7ec0) / 2000;
+        if (uVar6 == 0) {
+          trap(7);
+        }
+        FUN_8101aa50(s__sbootloader_cost____u_ms_81022ed8,s__INFO__81022964,
+                     (uint)(iVar4 - iVar3) / uVar6);
+        FUN_81003d14();
+      }
+      else {
+        FUN_8101aa50(s__sCRC_check_error____81022ec0,s__ERR__81022a1c);
+      }
+    }
+    else {
+      FUN_8101aa50(s__smagic_number_error______please_81022e90,s__ERR__81022a1c,
+                   s_0_BIOS_bisrv_asd_81022b78);
+    }
+  }
+  else {
+    FUN_8101aa50(s__scannot_find_emulator_firmware_81022e1c,s__ERR__81022a1c);
+  }
+  FUN_8101aa50(s__sWaiting_for_the_USB_cable_to_b_81022e40,s__INFO__81022964);
+  FUN_81007de0();
+  FUN_8101aa50(s__sPlease_burn_firmware_to_SD_Car_81022ef4,s__INFO__81022964);
+  FUN_8100f398();
+  do {
+                    /* WARNING: Do nothing block with infinite loop */
+  } while( true );
+}
+
+
+  ---- end ----
+==================================================
+STRING: "%sbootloader cost"
+  at 81022ed8
+  xref from 81003f94  func=FUN_81003d68 @ 81003d68
+  ---- decompile FUN_81003d68 ----
+
+/* WARNING: Removing unreachable block (ram,0x81003e88) */
+/* WARNING: Removing unreachable block (ram,0x81003f78) */
+/* WARNING: Globals starting with '_' overlap smaller symbols at the same address */
+
+void FUN_81003d68(void)
+
+{
+  undefined4 uVar1;
+  undefined4 uVar2;
+  int iVar3;
+  int iVar4;
+  int iVar5;
+  int unaff_gp;
+  uint uVar6;
+  int local_20 [2];
+  
+  local_20[0] = 0;
+  iVar3 = FUN_81003658();
+  FUN_810036c0();
+  _DAT_b88004e4 = _DAT_b88004e4 | 0x200;
+  _DAT_b88004e8 = _DAT_b88004e8 | 2;
+  FUN_81003680();
+  FUN_8101aa50(s__s_Hichip_Bootloader___s_ver__s_81022d80,s__INFO__81022964,s_ICGPAD_81022da8,
+               s_1_0_2_81022db0);
+  FUN_8101aa50(s__s____Compile_Time___s____s_81022db8,s__INFO__81022964,s_Jan_15_2022_81022dd8,
+               s_10_41_59_81022de4);
+  FUN_81003754();
+  iVar4 = FUN_81007c98();
+  if (iVar4 != 0) {
+    FUN_8101aa50(s__serror_when_sd_init__please_che_81022df0,s__ERR__81022a1c);
+    do {
+                    /* WARNING: Do nothing block with infinite loop */
+    } while( true );
+  }
+  FUN_8101acb8(0);
+  iVar4 = FUN_81003658();
+  iVar5 = FUN_8100394c(&DAT_a0000200,local_20);
+  if (iVar5 == 0) {
+    iVar5 = FUN_81003658();
+    uVar6 = *(uint *)(unaff_gp + -0x7ec0) / 2000;
+    if (uVar6 == 0) {
+      trap(7);
+    }
+    FUN_8101aa50(s__sRead_FW_cost____u_ms_81022e74,s__INFO__81022964,(uint)(iVar5 - iVar4) / uVar6);
+    uVar2 = _DAT_a000038c;
+    uVar1 = _DAT_a0000384;
+    if (_DAT_a0000200 == 0x4746434c) {
+      FUN_81003ce0(0xa0f00000,&DAT_a0000200,0x200);
+      FUN_81003ce0(&DAT_a0000200,0xa0000400,local_20[0] + -0x200);
+      iVar4 = FUN_81003838(0x80000200,uVar1,uVar2);
+      if (iVar4 == 0) {
+        iVar4 = FUN_81003658();
+        uVar6 = *(uint *)(unaff_gp + -0x7ec0) / 2000;
+        if (uVar6 == 0) {
+          trap(7);
+        }
+        FUN_8101aa50(s__sbootloader_cost____u_ms_81022ed8,s__INFO__81022964,
+                     (uint)(iVar4 - iVar3) / uVar6);
+        FUN_81003d14();
+      }
+      else {
+        FUN_8101aa50(s__sCRC_check_error____81022ec0,s__ERR__81022a1c);
+      }
+    }
+    else {
+      FUN_8101aa50(s__smagic_number_error______please_81022e90,s__ERR__81022a1c,
+                   s_0_BIOS_bisrv_asd_81022b78);
+    }
+  }
+  else {
+    FUN_8101aa50(s__scannot_find_emulator_firmware_81022e1c,s__ERR__81022a1c);
+  }
+  FUN_8101aa50(s__sWaiting_for_the_USB_cable_to_b_81022e40,s__INFO__81022964);
+  FUN_81007de0();
+  FUN_8101aa50(s__sPlease_burn_firmware_to_SD_Car_81022ef4,s__INFO__81022964);
+  FUN_8100f398();
+  do {
+                    /* WARNING: Do nothing block with infinite loop */
+  } while( true );
+}
+
+
+  ---- end ----
+==================================================
+STRING: "%sPlease burn firmware"
+  at 81022ef4
+  xref from 81003fd0  func=FUN_81003d68 @ 81003d68
+  ---- decompile FUN_81003d68 ----
+
+/* WARNING: Removing unreachable block (ram,0x81003e88) */
+/* WARNING: Removing unreachable block (ram,0x81003f78) */
+/* WARNING: Globals starting with '_' overlap smaller symbols at the same address */
+
+void FUN_81003d68(void)
+
+{
+  undefined4 uVar1;
+  undefined4 uVar2;
+  int iVar3;
+  int iVar4;
+  int iVar5;
+  int unaff_gp;
+  uint uVar6;
+  int local_20 [2];
+  
+  local_20[0] = 0;
+  iVar3 = FUN_81003658();
+  FUN_810036c0();
+  _DAT_b88004e4 = _DAT_b88004e4 | 0x200;
+  _DAT_b88004e8 = _DAT_b88004e8 | 2;
+  FUN_81003680();
+  FUN_8101aa50(s__s_Hichip_Bootloader___s_ver__s_81022d80,s__INFO__81022964,s_ICGPAD_81022da8,
+               s_1_0_2_81022db0);
+  FUN_8101aa50(s__s____Compile_Time___s____s_81022db8,s__INFO__81022964,s_Jan_15_2022_81022dd8,
+               s_10_41_59_81022de4);
+  FUN_81003754();
+  iVar4 = FUN_81007c98();
+  if (iVar4 != 0) {
+    FUN_8101aa50(s__serror_when_sd_init__please_che_81022df0,s__ERR__81022a1c);
+    do {
+                    /* WARNING: Do nothing block with infinite loop */
+    } while( true );
+  }
+  FUN_8101acb8(0);
+  iVar4 = FUN_81003658();
+  iVar5 = FUN_8100394c(&DAT_a0000200,local_20);
+  if (iVar5 == 0) {
+    iVar5 = FUN_81003658();
+    uVar6 = *(uint *)(unaff_gp + -0x7ec0) / 2000;
+    if (uVar6 == 0) {
+      trap(7);
+    }
+    FUN_8101aa50(s__sRead_FW_cost____u_ms_81022e74,s__INFO__81022964,(uint)(iVar5 - iVar4) / uVar6);
+    uVar2 = _DAT_a000038c;
+    uVar1 = _DAT_a0000384;
+    if (_DAT_a0000200 == 0x4746434c) {
+      FUN_81003ce0(0xa0f00000,&DAT_a0000200,0x200);
+      FUN_81003ce0(&DAT_a0000200,0xa0000400,local_20[0] + -0x200);
+      iVar4 = FUN_81003838(0x80000200,uVar1,uVar2);
+      if (iVar4 == 0) {
+        iVar4 = FUN_81003658();
+        uVar6 = *(uint *)(unaff_gp + -0x7ec0) / 2000;
+        if (uVar6 == 0) {
+          trap(7);
+        }
+        FUN_8101aa50(s__sbootloader_cost____u_ms_81022ed8,s__INFO__81022964,
+                     (uint)(iVar4 - iVar3) / uVar6);
+        FUN_81003d14();
+      }
+      else {
+        FUN_8101aa50(s__sCRC_check_error____81022ec0,s__ERR__81022a1c);
+      }
+    }
+    else {
+      FUN_8101aa50(s__smagic_number_error______please_81022e90,s__ERR__81022a1c,
+                   s_0_BIOS_bisrv_asd_81022b78);
+    }
+  }
+  else {
+    FUN_8101aa50(s__scannot_find_emulator_firmware_81022e1c,s__ERR__81022a1c);
+  }
+  FUN_8101aa50(s__sWaiting_for_the_USB_cable_to_b_81022e40,s__INFO__81022964);
+  FUN_81007de0();
+  FUN_8101aa50(s__sPlease_burn_firmware_to_SD_Car_81022ef4,s__INFO__81022964);
+  FUN_8100f398();
+  do {
+                    /* WARNING: Do nothing block with infinite loop */
+  } while( true );
+}
+
+
+  ---- end ----
+==================================================
+STRING: "%sRun Maincode, main_entry"
+  at 81022cf0
+  xref from 81003d2c  func=FUN_81003d14 @ 81003d14
+  ---- decompile FUN_81003d14 ----
+
+void FUN_81003d14(void)
+
+{
+  FUN_8101aa50(s__sRun_Maincode__main_entry___0x__81022cf0,s__INFO__81022964,0x80000200);
+  FUN_81004014();
+  FUN_81019888();
+  FUN_810031d4(0x80000200);
+  return;
+}
+
+
+  ---- end ----
