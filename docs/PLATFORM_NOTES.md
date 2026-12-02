@@ -14,7 +14,7 @@ bottom. Maintain this file per `.claude/skills/project-docs/SKILL.md`.
 | Video out | ✅ confirmed on hardware | `/dev/fb0`, 320×240 RGB565, double-buffered, vsync-paced, steady 49 fps |
 | Audio out | ✅ confirmed on hardware | `/dev/audsink`, S16LE stereo 44.1 kHz push + `poll(POLLOUT)` backpressure |
 | Input | ✅ confirmed on hardware | 12-button parallel-load shift register scan (CLK=`PINPAD_L24`, PL=`PINPAD_L23`); full bit map + thumbstick behavior known |
-| Libretro shim | ✅ builds & links, unflashed on HW | `retro_shim.{c,h}` + `retro_test_core.{c,h}` (fb0/hcge + audsink + `sf2000_input`); `libretro.h` vendored |
+| Libretro shim | ✅ builds & links (FCEUmm core), unflashed on HW | `retro_shim.{c,h}` + `retro_main.c` harness + `retro_test_core.{c,h}`; FCEUmm statically linked (`components/libretro-fceumm/`) |
 
 **All three shim legs (video, audio, input) are proven on hardware.**
 The milestone is integration, not discovery.
@@ -458,3 +458,7 @@ vs-60 fps-core timing question.
 - libretro shim build-verified (no flash): devcontainer + `buildSf.sh` succeeded;
   `bisrv.asd` 2.66 MB CRC-valid; `retro_shim`/`retro_test_core` symbols linked;
   MIPS32r1 ISA scan clean; entry `0x80001000`.
+- FCEUmm static-link (no flash): vendored `components/libretro-fceumm/` (506
+  sources, builds `libfceumm.a`); `retro_main.c` shared harness + `RUN_RETRO_FCEUMM`
+  selector; `bisrv.asd` 4.28 MB CRC-valid; MIPS32r1 ISA scan clean. Flashing needs a
+  `.nes` at `RETRO_ROM_PATH` (`/mnt/sda1/game.nes`).
