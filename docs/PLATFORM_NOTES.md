@@ -19,45 +19,32 @@ bottom. Maintain this file per `.claude/skills/project-docs/SKILL.md`.
 **All three shim legs (video, audio, input) are proven on hardware.**
 The milestone is integration, not discovery.
 
-- **Active test (flashed next): panel retiming.** One DTS variable —
-  `de-engine` `VPInitInfo/rgb-cfg/timing-para/output-clock` `8`→`9`
-  (6.6 → 9 MHz), totals held at 444×304 → expected ≈66.7 Hz (was 48.9).
-  Selector `RUN_FB0_TEST`; its phase-2 vsync-locked loop logs FPS
-  directly (`FBIO_WAITFORVSYNC` paces to the real panel refresh).
-  Decision tree from `fb0_test.log` FPS + the screen:
-  - **~66–67 fps, animation smooth/tear-free** → retiming works; adopt
-    9 MHz as the panel default; 60 fps cores now fit under vsync with
-    headroom. (UniFrog also reports it cures a rolling-flicker artifact.)
-  - **~66–67 fps but tearing/rolling/artifacts** → clock applied, panel
-    marginal at 9 MHz on this unit; try tuning porch/sync lengths, else
-    revert to `<8>`.
-  - **still ~49 fps** → change didn't take (DTB not rebuilt, or
-    `output-clock` isn't the governing field); recheck the build.
-  - **blank/garbage screen, LED still cycling, log present** → panel
-    won't lock at 9 MHz; revert to `<8>` (non-destructive; device still
-    boots). 9 MHz not viable here as-is.
-  - **fast-blink fail code** → a setup ioctl failed; read the log's
-    `FAILED` line (unrelated to timing).
-- **Deferred: `RUN_RETRO_TEST` — libretro shim first run.** `retro_shim.{c,h}`
-  (frontend bridge) and `retro_test_core.{c,h}` (minimal self-contained core:
-  animated 256×224 RGB565 pattern + 440 Hz tone; **A button shifts the palette**)
-  are written/committed; `libretro.h` vendored from libretro-common. Build wiring
-  is automatic (`sf2000.rtos.mk` globs `*.c` under `sf2000_app/`). Flash after
-  the panel-retiming round lands. Decision tree (behavioral; the harness only
-  `printf`s for now — no SD log/LED codes yet):
-  - **smooth full-screen pattern, steady 440 Hz tone, A button shifts palette**
-    → all three legs work through a real core; proceed to static-link a real
-    core (FCEUmm first, then gpSP).
-  - **pattern windowed/tiny/cropped or wrong colors** → stretch/format path
-    issue; log whether `hcge_open()` succeeded (GE vs CPU fallback) and check
-    the `hcge_state` src/dst surface setup vs `ge_api.h`.
-  - **no tone, or wrong pitch/noise** → audsink path; check the core rate vs
-    `AUDSINK_IOCTL_INIT` rate (44100), `SETDUPLICATE(MONO)`, and XFER
-    `poll(POLLOUT)` backpressure.
-  - **video/audio fine but A button does nothing** → input leg; `sf2000_input`
-    poll thread not started or `RETRO_DEVICE_ID_JOYPAD_*` mapping wrong.
-  - **crash/hang at startup** → a setup ioctl failed; add SD-log + LED-blink
-    reporting to `retro_test_run()` (mirror `fb0_test.c`) and re-flash.
+- **Active test (flashed next): FCEUmm first flash.** Selector `RUN_RETRO_FCEUMM=1`
+  (already set); `bisrv.asd` 4.28 MB CRC-valid. Prereq: a `.nes` at
+  `/mnt/sda1/ROMs/nes/game.nes` (`RETRO_ROM_PATH`). Log: `media/mmcblk0p2/
+  retro_test.log`; LED (`PINPAD_L00`, low=on): 1 blink = start, 2 blinks = shim
+  ok, 3 blinks = core + ROM loaded, solid = run loop, fast-blink = FAILED (read
+  the log's `FAILED` line).
+  Decision tree:
+  - **NES game renders (scaled, correct colors) + audio + buttons work**
+    → a real core runs end-to-end through fb0/hcge + audsink + `sf2000_input`.
+    Next: ROM scanner/launcher (ES-DE-style folders), then static-link gpSP.
+  - **fast-blink fail** → a setup step failed; read `retro_test.log` `FAILED`
+    line (`retro_shim_init` / `retro_load_game`).
+  - **renders but wrong colors or garbled** → pixel-format/scaling path;
+    FCEUmm is `FRONTEND_SUPPORTS_RGB565`; log which present path ran (hcge vs
+    CPU fallback) and check the `hcge_state` surface setup.
+  - **renders but no/wrong audio** → audsink; check `AUDSINK_IOCTL_INIT` rate
+    (44100) vs the core's sample rate, `SETDUPLICATE(MONO)`, XFER backpressure.
+  - **renders + audio but buttons dead** → input; `sf2000_input` poll thread
+    or the `RETRO_DEVICE_ID_JOYPAD_*` mapping.
+  - **`retro_load_game failed` in log** → ROM path wrong or the .nes is
+    missing/invalid; FCEUmm rejected it.
+  - **crash/reboot loop** → unlikely with 128 MB RAM; re-run the MIPS32r1 ISA
+    scan and check the log for a late `FAILED` line.
+- **Deferred: panel retiming** (`RUN_FB0_TEST`, DTS `output-clock` 8→9,
+  6.6→9 MHz, expected ≈66.7 Hz vs 48.9) — full decision tree in git history
+  (`git log -p docs/PLATFORM_NOTES.md`); re-flash after the FCEUmm round.
 - Deferred one round: **`sf2000_input` module** on-hardware confirmation
   (`RUN_AVINPUT_TEST`).
 
