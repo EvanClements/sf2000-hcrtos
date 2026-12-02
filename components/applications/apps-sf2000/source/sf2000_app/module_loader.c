@@ -20,6 +20,8 @@
 
 #include "module_loader.h"
 #include <cpu_func.h>
+#include <kernel/io.h>
+#include <kernel/lib/fdt_api.h>
 
 /* ------------------------------------------------------------------ */
 /* Core -> host callback table. The frontend fills these before calling
@@ -104,14 +106,33 @@ static struct sf_core_abi g_abi = {
 /* Loader                                                             */
 /* ------------------------------------------------------------------ */
 
-/* Reserved module slot (cached KSEG0). TODO: query from the DTS/memory ABI
- * instead of hardcoding; reserve the region so the kernel heap can't use it. */
-#define SF_CORE_SLOT_ADDR   0x82000000u
-#define SF_CORE_SLOT_SIZE   0x02000000u   /* 32 MiB, generous for now */
+/* Module slot, reserved in the DTS memory-mapping as "coremem"
+ * (physical 0x02000000, 32 MiB). Read it from the DTS; fall back to the
+ * same values if the node is absent. */
+#define SF_CORE_FALLBACK_ADDR 0x82000000u
+#define SF_CORE_FALLBACK_SIZE 0x02000000u
+
+static int get_coremem_slot(uint32_t *addr_out, uint32_t *size_out)
+{
+    u32 start = 0, size = 0;
+    int np = fdt_get_node_offset_by_path("/hcrtos/memory-mapping/coremem");
+
+    if (np < 0)
+        return -1;
+    fdt_get_property_u_32_index(np, "reg", 0, &start);
+    fdt_get_property_u_32_index(np, "reg", 1, &size);
+    if (size == 0)
+        return -1;
+
+    *addr_out = (uint32_t)MIPS_CACHED_ADDR(start);
+    *size_out = size;
+    return 0;
+}
 
 #define SF_CORE_DIR "/mnt/sda1/cores"
 
-static int check_header(const struct sf_core_module_header *h)
+static int check_header(const struct sf_core_module_header *h,
+                       uint32_t slot_addr, uint32_t slot_size)
 {
     if (h->magic != SF_CORE_MODULE_MAGIC)
         return -1;
@@ -128,9 +149,9 @@ static int check_header(const struct sf_core_module_header *h)
         return -1;
     if (h->export_size > sizeof(struct core_module_exports))
         return -1;
-    if (h->load_addr != SF_CORE_SLOT_ADDR)
+    if (h->load_addr != slot_addr)
         return -1;
-    if (h->mem_size > SF_CORE_SLOT_SIZE)
+    if (h->mem_size > slot_size)
         return -1;
     return 0;
 }
@@ -160,13 +181,18 @@ int sf_core_module_load(sf_core_module *out, const char *core_id)
 {
     char path[SF_CORE_MODULE_ID_MAX + 64];
     struct sf_core_module_header hdr;
-    uint8_t *slot = (uint8_t *)SF_CORE_SLOT_ADDR;
+    uint32_t slot_addr = SF_CORE_FALLBACK_ADDR;
+    uint32_t slot_size = SF_CORE_FALLBACK_SIZE;
+    uint8_t *slot;
     FILE *fp;
     size_t n;
 
     if (!out || !core_id)
         return -1;
     memset(out, 0, sizeof(*out));
+
+    (void)get_coremem_slot(&slot_addr, &slot_size);
+    slot = (uint8_t *)slot_addr;
 
     snprintf(path, sizeof(path), SF_CORE_DIR "/%s.bin", core_id);
     fp = fopen(path, "rb");
@@ -176,7 +202,7 @@ int sf_core_module_load(sf_core_module *out, const char *core_id)
     }
 
     n = fread(&hdr, 1, sizeof(hdr), fp);
-    if (n != sizeof(hdr) || check_header(&hdr) != 0) {
+    if (n != sizeof(hdr) || check_header(&hdr, slot_addr, slot_size) != 0) {
         printf("[module_loader] bad header in %s\n", path);
         fclose(fp);
         return -1;

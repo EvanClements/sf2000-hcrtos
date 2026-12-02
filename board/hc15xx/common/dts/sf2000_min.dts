@@ -68,7 +68,16 @@
 	 (16 << HCRTOS_MMZ_BLOCKLOG))
 #define HCRTOS_MMZ0_OFFSET (CONFIG_MEMORY_SIZE - HCRTOS_MMZ0_SIZE)
 
-#define HCRTOS_SYSMEM_SIZE (CONFIG_MEMORY_SIZE - HCRTOS_MMZ0_SIZE)
+/*
+ * Core-module slot: 32 MiB reserved for the SD-loaded libretro cores, at
+ * physical 0x02000000 (cached KSEG0 0x82000000). sysmem ends here so the
+ * kernel heap cannot allocate from the slot. 0x04000000..mmz0 is currently
+ * unallocated.
+ */
+#define HCRTOS_COREMEM_SIZE   (0x02000000)
+#define HCRTOS_COREMEM_OFFSET (0x02000000)
+
+#define HCRTOS_SYSMEM_SIZE (HCRTOS_COREMEM_OFFSET)
 #define HCRTOS_SYSMEM_OFFSET (0)
 
 #define HCRTOS_BOOTMEM_SIZE (0x1000000)
@@ -93,6 +102,10 @@ hcrtos {
 			id = <0>;
 			reg = <HCRTOS_MMZ0_OFFSET HCRTOS_MMZ0_SIZE>;
 			blocklog = <HCRTOS_MMZ_BLOCKLOG>;
+		};
+
+		coremem {
+			reg = <HCRTOS_COREMEM_OFFSET HCRTOS_COREMEM_SIZE>;
 		};
 	};
 
