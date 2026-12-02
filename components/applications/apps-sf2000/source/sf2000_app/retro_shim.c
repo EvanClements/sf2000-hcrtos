@@ -45,6 +45,7 @@
 
 #include "sf2000_input.h"
 #include "retro_shim.h"
+#include "module_loader.h"
 
 /* ------------------------------------------------------------------ */
 /* Constants                                                          */
@@ -596,6 +597,16 @@ void retro_shim_install(retro_shim_t *s)
     retro_set_audio_sample_batch(shim_audio_sample_batch);
     retro_set_input_poll(shim_input_poll);
     retro_set_input_state(shim_input_state);
+}
+
+void retro_shim_fill_host_callbacks(void)
+{
+    sf_host_cb[0] = (void *)shim_video_refresh;
+    sf_host_cb[1] = (void *)shim_audio_sample;
+    sf_host_cb[2] = (void *)shim_audio_sample_batch;
+    sf_host_cb[3] = (void *)shim_input_poll;
+    sf_host_cb[4] = (void *)shim_input_state;
+    sf_host_cb[5] = (void *)shim_environment;
 }
 
 void retro_shim_present(retro_shim_t *s)

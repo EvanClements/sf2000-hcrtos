@@ -151,9 +151,14 @@ int sf_core_module_load(sf_core_module *out, const char *core_id);
 void sf_core_module_unload(sf_core_module *m);
 
 /* $gp trampolines (module_trampolines.S). Call module functions ONLY through
- * these. call0/call1 are for the libretro API (0 or 1 pointer arg). */
-void sf_module_call0(void *fn, uint32_t module_gp);
-void sf_module_call1(void *fn, uint32_t module_gp, void *a0);
+ * these. call0/call1 are for the libretro API (0 or 1 pointer arg). The return
+ * value is the module function's v0 (ignore it for void functions). */
+unsigned long sf_module_call0(void *fn, uint32_t module_gp);
+unsigned long sf_module_call1(void *fn, uint32_t module_gp, void *a0);
+
+/* Core->host callback table. The frontend fills this with the real host
+ * callbacks; the sf_wrap_* trampolines load from it while swapping $gp. */
+extern void *sf_host_cb[6];
 
 /* Core->host callback wrappers. The frontend registers these with
  * retro_set_*; they swap to the firmware $gp, call the real host callback,

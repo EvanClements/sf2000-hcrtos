@@ -60,6 +60,10 @@ void retro_shim_deinit(retro_shim_t *s);
  * retro_set_input_poll, retro_set_input_state). */
 void retro_shim_install(retro_shim_t *s);
 
+/* Fill sf_host_cb[] (module_loader.h) with this shim's callbacks so a
+ * loaded core module can call them through the sf_wrap_* trampolines. */
+void retro_shim_fill_host_callbacks(void);
+
 /* Present the last frame the core rendered: blit/scale into the fb0 back
  * buffer, cache-flush, FBIOPAN_DISPLAY, FBIO_WAITFORVSYNC. Audio is pushed
  * to /dev/audsink directly from the audio callbacks (same thread as the

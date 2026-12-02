@@ -27,6 +27,7 @@
 
 #include "libretro.h"
 #include "retro_shim.h"
+#include "module_loader.h"
 
 /* C++ ABI symbol normally supplied by crtbegin.o; the hcrtos app links with
  * raw ld (no crtbegin/crtend), so provide it here for C++ cores (Gambatte). */
@@ -114,5 +115,79 @@ void retro_main_run(const char *rom_path)
     while (1) {
         retro_run();               /* core -> video_refresh + audio_batch */
         retro_shim_present(shim);  /* blit + flip + vsync */
+    }
+}
+
+/*
+ * Module path: load <core_id>.bin from /mnt/sda1/cores/, register the
+ * sf_wrap_* callbacks, and drive the core through the $gp trampolines.
+ */
+void retro_main_run_module(const char *core_id, const char *rom_path)
+{
+    retro_shim_t *shim = NULL;
+    sf_core_module mod;
+    char buf[256];
+    unsigned long ok;
+
+    led_set(false);
+    g_log = fopen(LOG_PATH, "w");
+    tlog("retro_main: starting (module)");
+    led_blink(1, 200, 200);
+
+    snprintf(buf, sizeof(buf), "core_id=%s rom_path=%s",
+             core_id ? core_id : "(null)", rom_path ? rom_path : "(null)");
+    tlog(buf);
+
+    if (retro_shim_init(&shim) != 0) {
+        fail("retro_shim_init", errno);
+    }
+    retro_shim_fill_host_callbacks();
+    tlog("shim initialized + host callbacks registered");
+    led_blink(2, 200, 200);
+
+    if (sf_core_module_load(&mod, core_id) != 0) {
+        fail("sf_core_module_load", errno);
+    }
+    snprintf(buf, sizeof(buf), "loaded core %s (exts %s)",
+             mod.core_id, mod.extensions);
+    tlog(buf);
+
+    /* Register host callbacks: pass the sf_wrap_* trampolines, which swap
+     * to the firmware $gp and call the real callback from sf_host_cb[]. */
+    sf_module_call1((void *)mod.exports->retro_set_environment, mod.module_gp,
+                    (void *)sf_wrap_environment);
+    sf_module_call1((void *)mod.exports->retro_set_video_refresh, mod.module_gp,
+                    (void *)sf_wrap_video_refresh);
+    sf_module_call1((void *)mod.exports->retro_set_audio_sample, mod.module_gp,
+                    (void *)sf_wrap_audio_sample);
+    sf_module_call1((void *)mod.exports->retro_set_audio_sample_batch, mod.module_gp,
+                    (void *)sf_wrap_audio_sample_batch);
+    sf_module_call1((void *)mod.exports->retro_set_input_poll, mod.module_gp,
+                    (void *)sf_wrap_input_poll);
+    sf_module_call1((void *)mod.exports->retro_set_input_state, mod.module_gp,
+                    (void *)sf_wrap_input_state);
+
+    sf_module_call0((void *)mod.exports->retro_init, mod.module_gp);
+
+    struct retro_game_info game;
+    memset(&game, 0, sizeof(game));
+    game.path = rom_path;
+
+    ok = sf_module_call1((void *)mod.exports->retro_load_game, mod.module_gp, &game);
+    if (!ok) {
+        snprintf(buf, sizeof(buf), "retro_load_game failed (path=%s)",
+                 rom_path ? rom_path : "(null)");
+        tlog(buf);
+        fail("retro_load_game", -1);
+    }
+    tlog("core init + ROM loaded");
+    led_blink(3, 200, 200);
+
+    tlog("entering run loop");
+    led_set(true);
+
+    while (1) {
+        sf_module_call0((void *)mod.exports->retro_run, mod.module_gp);
+        retro_shim_present(shim);
     }
 }

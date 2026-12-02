@@ -33,9 +33,12 @@
 #define RUN_AVINPUT_TEST 0
 #define RUN_RETRO_TEST 0
 #define RUN_RETRO_FCEUMM 0
-#define RUN_RETRO_GAMBATTE 1
+#define RUN_RETRO_GAMBATTE 0
+#define RUN_RETRO_MODULE 1
 #define FCEUMM_ROM_PATH "/mnt/sda1/ROMs/nes/game.nes"
 #define GAMBATTE_ROM_PATH "/mnt/sda1/ROMs/gb/game.gb"
+#define MODULE_CORE_ID "fceumm"
+#define MODULE_ROM_PATH "/mnt/sda1/ROMs/nes/game.nes"
 
 
 static void exit_console(int signo)
@@ -202,6 +205,8 @@ void * main_sf2000(void *arg)
     retro_main_run(FCEUMM_ROM_PATH); /* does not return (FCEUmm) */
 #elif RUN_RETRO_GAMBATTE
     retro_main_run(GAMBATTE_ROM_PATH); /* does not return (Gambatte) */
+#elif RUN_RETRO_MODULE
+    retro_main_run_module(MODULE_CORE_ID, MODULE_ROM_PATH); /* does not return */
 #else
     playVideo();
 #endif
