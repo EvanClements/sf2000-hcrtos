@@ -19,9 +19,9 @@ bottom. Maintain this file per `.claude/skills/project-docs/SKILL.md`.
 **All three shim legs (video, audio, input) are proven on hardware.**
 The milestone is integration, not discovery.
 
-- **Active test (flashed next): FCEUmm first flash.** Selector `RUN_RETRO_FCEUMM=1`
-  (already set); `bisrv.asd` 4.28 MB CRC-valid. Prereq: a `.nes` at
-  `/mnt/sda1/ROMs/nes/game.nes` (`RETRO_ROM_PATH`). Log: `media/mmcblk0p2/
+- **Active test (flashed next): Gambatte first flash.** Selector `RUN_RETRO_GAMBATTE=1`
+  (already set); `bisrv.asd` 3.68 MB CRC-valid. Prereq: a `.gb`/`.gbc` at
+  `/mnt/sda1/ROMs/gb/game.gb` (`GAMBATTE_ROM_PATH`). Log: `media/mmcblk0p2/
   retro_test.log`; LED (`PINPAD_L00`, low=on): 1 blink = start, 2 blinks = shim
   ok, 3 blinks = core + ROM loaded, solid = run loop, fast-blink = FAILED (read
   the log's `FAILED` line).
@@ -215,6 +215,13 @@ polls `state()` per frame → `RETRO_DEVICE_ID_JOYPAD_*`.
   not**: `nm --undefined-only` + `strings` on
   `components/prebuilts/sysroot/usr/lib/*.a` is the reconnaissance
   method that produced most closed-blob facts here.
+- **C++ cores need the multilib C++ runtime by hand**: the app links with raw
+  `mips-mti-elf-ld` (no crtbegin/crtend, no default libstdc++ path). For a C++
+  core (Gambatte), add `libstdc++.a` + `libsupc++.a` from
+  `.../mips-mti-elf/lib/mips2/el/sof/` (the `-mips2 -EL -msoft-float` multilib)
+  via `ldlibs-y`, and define `void *__dso_handle;` in app code (normally
+  supplied by crtbegin.o). Global ctors run via the kernel's `.ctors`
+  `cpp_do_global_ctors()` — GCC 7 MIPS emits `.ctors`, not `.init_array`.
 - **Unsafe MIPS32r2 instructions**: HC15xx is r1 with a buggy r2 subset
   (UniFrog) — `seb/seh/wsbh/rdhwr` trap, `rotr/rotrv` silently run as
   logical shifts. Build is r1 (`CONFIG_CPU_MIPS32R1=y`; kernel ships a
@@ -449,3 +456,7 @@ vs-60 fps-core timing question.
   sources, builds `libfceumm.a`); `retro_main.c` shared harness + `RUN_RETRO_FCEUMM`
   selector; `bisrv.asd` 4.28 MB CRC-valid; MIPS32r1 ISA scan clean. Flashing needs a
   `.nes` at `RETRO_ROM_PATH` (`/mnt/sda1/game.nes`).
+- Gambatte static-link (no flash): vendored `components/libretro-gambatte/` (C++,
+  builds `libgambatte.a`); core selection refactored to a Kconfig `choice`
+  (`components/libretro-cores/`); C++ runtime solved (multilib libstdc++/libsupc++
+  + `__dso_handle`); `bisrv.asd` 3.68 MB CRC-valid; ISA scan clean.
