@@ -14,7 +14,7 @@ bottom. Maintain this file per `.claude/skills/project-docs/SKILL.md`.
 | Video out | ✅ confirmed on hardware | `/dev/fb0`, 320×240 RGB565, double-buffered, vsync-paced, steady 49 fps |
 | Audio out | ✅ confirmed on hardware | `/dev/audsink`, S16LE stereo 44.1 kHz push + `poll(POLLOUT)` backpressure |
 | Input | ✅ confirmed on hardware | 12-button parallel-load shift register scan (CLK=`PINPAD_L24`, PL=`PINPAD_L23`); full bit map + thumbstick behavior known |
-| Libretro shim | ⏳ written, unflashed | `retro_shim.{c,h}` + `retro_test_core.{c,h}` (fb0/hcge + audsink + `sf2000_input`); `libretro.h` vendored |
+| Libretro shim | ✅ builds & links, unflashed on HW | `retro_shim.{c,h}` + `retro_test_core.{c,h}` (fb0/hcge + audsink + `sf2000_input`); `libretro.h` vendored |
 
 **All three shim legs (video, audio, input) are proven on hardware.**
 The milestone is integration, not discovery.
@@ -455,3 +455,6 @@ vs-60 fps-core timing question.
   audsink + `sf2000_input`), `retro_test_core.{c,h}` minimal core, vendored
   `libretro.h`; `RUN_RETRO_TEST` selector added. Build wiring automatic via
   `*.c` glob.
+- libretro shim build-verified (no flash): devcontainer + `buildSf.sh` succeeded;
+  `bisrv.asd` 2.66 MB CRC-valid; `retro_shim`/`retro_test_core` symbols linked;
+  MIPS32r1 ISA scan clean; entry `0x80001000`.
