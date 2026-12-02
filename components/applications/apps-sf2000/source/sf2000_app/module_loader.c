@@ -14,6 +14,9 @@
 #include <string.h>
 #include <errno.h>
 #include <stdint.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <dirent.h>
 
 #include "module_loader.h"
 #include <cpu_func.h>
@@ -39,12 +42,62 @@ static void abi_log(enum retro_log_level level, const char *fmt, ...)
     va_end(ap);
 }
 
+/* The firmware open() is variadic; the ABI uses a fixed 3-arg shape. */
+static int abi_open(const char *path, int flags, mode_t mode)
+{
+    return open(path, flags, mode);
+}
+
+/* The firmware VFS read()/write() return int; the ABI uses ssize_t. */
+static ssize_t abi_read(int fd, void *buf, size_t n)
+{
+    return (ssize_t)read(fd, buf, n);
+}
+
+static ssize_t abi_write(int fd, const void *buf, size_t n)
+{
+    return (ssize_t)write(fd, buf, n);
+}
+
+/* Normalize dirent types (hcrtos DIR is void; sf_dirent mirrors it). */
+static void *abi_opendir(const char *name)
+{
+    return (void *)opendir(name);
+}
+
+static struct sf_dirent *abi_readdir(void *dirp)
+{
+    return (struct sf_dirent *)readdir((DIR *)dirp);
+}
+
+static int abi_closedir(void *dirp)
+{
+    return closedir((DIR *)dirp);
+}
+
 static struct sf_core_abi g_abi = {
     .abi_version      = (SF_CORE_ABI_MAJOR << 16) | SF_CORE_ABI_MINOR,
     .abi_size         = sizeof(struct sf_core_abi),
     .log              = abi_log,
     .cache_flush      = cache_flush,
     .cache_invalidate = cache_invalidate,
+    .open             = abi_open,
+    .close            = close,
+    .read             = abi_read,
+    .write            = abi_write,
+    .lseek            = lseek,
+    .fstat            = fstat,
+    .stat             = stat,
+    .ftruncate        = ftruncate,
+    .isatty           = isatty,
+    .unlink           = unlink,
+    .rename           = rename,
+    .mkdir            = mkdir,
+    .rmdir            = rmdir,
+    .opendir          = abi_opendir,
+    .readdir          = abi_readdir,
+    .closedir         = abi_closedir,
+    .gettimeofday     = gettimeofday,
 };
 
 /* ------------------------------------------------------------------ */

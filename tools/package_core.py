@@ -30,12 +30,7 @@ MAGIC = 0x4D434653          # "SFCM" LE
 FORMAT_VERSION = 1
 ENDIAN_LE = 0x01020304
 ABI_MAJOR = 1
-ABI_MINOR = 0
-# MIPS32 (4-byte pointers). MUST match module_loader.h:
-#   struct sf_core_abi: 2*u32 + 3 fn ptrs = 20 bytes
-#   struct core_module_exports: 16 fn ptrs = 64 bytes
-ABI_SIZE = 20
-EXPORT_SIZE = 64
+ABI_MINOR = 1
 
 
 def sh(args):
@@ -82,6 +77,22 @@ def main():
         sh([TC + "gcc"] + base + ["-o", syscalls_o,
             f"{TOP}/components/core-module/core_module_syscalls.c"])
 
+        # Compute struct sizes from module_loader.h (MIPS32 layout).
+        probe_c = os.path.join(td, "probe.c")
+        with open(probe_c, "w") as f:
+            f.write('#include "module_loader.h"\n'
+                    'char abi_size_probe[sizeof(struct sf_core_abi)];\n'
+                    'char export_size_probe[sizeof(struct core_module_exports)];\n')
+        probe_o = os.path.join(td, "probe.o")
+        sh([TC + "gcc"] + base + ["-o", probe_o, probe_c])
+        sizes = {}
+        for line in sh([TC + "nm", "-S", probe_o]).stdout.splitlines():
+            p = line.split()
+            if len(p) >= 4 and p[-1] in ("abi_size_probe", "export_size_probe"):
+                sizes[p[-1]] = int(p[1], 16)
+        abi_size = sizes["abi_size_probe"]
+        export_size = sizes["export_size_probe"]
+
         # Link via gcc -nostdlib so -lc/-lm/-lgcc resolve through the
         # toolchain's multilib search paths (raw ld has no default -L here).
         libs = ["-lc", "-lm", "-lgcc"]
@@ -113,7 +124,7 @@ def main():
 
         header = struct.pack("<15I16s32s",
             MAGIC, 108, FORMAT_VERSION, ENDIAN_LE,
-            ABI_MAJOR, ABI_MINOR, ABI_SIZE, EXPORT_SIZE,
+            ABI_MAJOR, ABI_MINOR, abi_size, export_size,
             LOAD_ADDR, image_size, mem_size, bss_offset, bss_size,
             entry, gp,
             args.core_id.encode()[:16].ljust(16, b"\x00"),

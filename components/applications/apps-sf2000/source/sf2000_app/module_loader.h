@@ -15,6 +15,9 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 
 #include "libretro.h"
 
@@ -59,7 +62,13 @@ struct sf_core_module_header {
 /* ------------------------------------------------------------------ */
 
 #define SF_CORE_ABI_MAJOR 1
-#define SF_CORE_ABI_MINOR 0
+#define SF_CORE_ABI_MINOR 1   /* 1: added file I/O + time services */
+
+/* Layout-compatible with the hcrtos kernel's struct dirent (DIR is void). */
+struct sf_dirent {
+    uint8_t d_type;
+    char d_name[256];
+};
 
 struct sf_core_abi {
     uint32_t abi_version;           /* (major << 16) | minor */
@@ -71,6 +80,27 @@ struct sf_core_abi {
     /* Cache maintenance (for cores that generate code or DMA). */
     void (*cache_flush)(void *addr, uint32_t len);
     void (*cache_invalidate)(void *addr, uint32_t len);
+
+    /* File I/O -- bridge to the firmware VFS. */
+    int (*open)(const char *path, int flags, mode_t mode);
+    int (*close)(int fd);
+    ssize_t (*read)(int fd, void *buf, size_t n);
+    ssize_t (*write)(int fd, const void *buf, size_t n);
+    off_t (*lseek)(int fd, off_t off, int whence);
+    int (*fstat)(int fd, struct stat *st);
+    int (*stat)(const char *path, struct stat *st);
+    int (*ftruncate)(int fd, off_t length);
+    int (*isatty)(int fd);
+    int (*unlink)(const char *path);
+    int (*rename)(const char *oldpath, const char *newpath);
+    int (*mkdir)(const char *path, mode_t mode);
+    int (*rmdir)(const char *path);
+    void *(*opendir)(const char *name);
+    struct sf_dirent *(*readdir)(void *dirp);
+    int (*closedir)(void *dirp);
+
+    /* Time. */
+    int (*gettimeofday)(struct timeval *tv, void *tz);
 };
 
 /* ------------------------------------------------------------------ */

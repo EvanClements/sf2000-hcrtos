@@ -61,9 +61,11 @@ static const struct core_module_exports exports = {
     .retro_reset               = retro_reset,
 };
 
+void core_module_set_abi(const struct sf_core_abi *abi);
+
 const struct core_module_exports *core_module_entry(const struct sf_core_abi *abi)
 {
-    (void)abi;
+    core_module_set_abi(abi);
     run_ctors();
     return &exports;
 }
