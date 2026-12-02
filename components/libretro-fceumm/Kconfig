@@ -1,0 +1,8 @@
+config BR2_PACKAGE_LIBRETRO_FCEUMM
+	bool "libretro-fceumm"
+	depends on BR2_PACKAGE_APPS_SF2000
+	help
+	  FCEUmm (FCE Ultra mappers modified) NES/Famicom emulator as a
+	  statically linked libretro core. Provides the libretro retro_*
+	  symbols; the SF2000 app's retro_main harness drives it through
+	  retro_shim (fb0/audsink/sf2000_input).

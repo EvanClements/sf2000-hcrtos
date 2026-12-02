@@ -35,6 +35,7 @@ wholearchivelibs-$(BR2_PACKAGE_PREBUILTS_LIBDSC) += -ldsc
 
 wholearchivelibs-$(BR2_PACKAGE_CMDS) += -lcmds
 wholearchivelibs-$(BR2_PACKAGE_LVGL) += -llvgl_app
+wholearchivelibs-$(BR2_PACKAGE_LIBRETRO_FCEUMM) += -lfceumm
 wholearchivelibs-$(BR2_PACKAGE_MEMTESTER) += -lmemtester
 
 wholearchivelibs-$(BR2_PACKAGE_PREBUILTS_MP3DEC) += -lmp3nddec -lmp3

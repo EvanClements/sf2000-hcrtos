@@ -1,17 +1,15 @@
 /*
- * retro_test_core.c -- a minimal self-contained libretro core + test harness.
+ * retro_test_core.c -- a minimal self-contained libretro core.
  *
- * Purpose: prove the retro_shim.c pipeline end-to-end on hardware without
- * pulling in a real (large) emulator core yet. The "core" renders an animated
- * 256x224 RGB565 test pattern (exercises the 256x224 -> 320x240 stretch path)
- * and emits a 440 Hz sine tone (exercises the audsink path). Buttons are read
- * through the shim's input_state so a button visibly changes the pattern.
+ * Renders an animated 256x224 RGB565 test pattern and emits a 440 Hz sine
+ * tone, so the retro_shim pipeline can be proven on hardware before a real
+ * emulator core is linked. The A button shifts the palette (input check).
  *
- * It implements the libretro core API (the retro_* symbols a frontend calls)
- * and also hosts retro_test_run(), the main loop, so the whole thing is one
- * file dropped into sf2000_app/ (auto-globbed by sf2000.rtos.mk).
- *
- * Select it from main_sf2000.c with  #define RUN_RETRO_TEST 1.
+ * This file only defines the libretro core API (the retro_* symbols a
+ * frontend calls). The harness lives in retro_main.c. When a real core is
+ * statically linked (BR2_PACKAGE_LIBRETRO_FCEUMM=y -> -DHAVE_FCEUMM), this
+ * file compiles to nothing so its retro_* symbols don't collide with the
+ * real core's.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,14 +17,11 @@
 #include <math.h>
 
 #include "libretro.h"
-#include "retro_shim.h"
+
+#ifndef HAVE_FCEUMM
 
 #define CORE_W  256
 #define CORE_H  224
-
-/* ------------------------------------------------------------------ */
-/* Core state                                                         */
-/* ------------------------------------------------------------------ */
 
 static retro_environment_t        env_cb;
 static retro_video_refresh_t      video_cb;
@@ -38,10 +33,6 @@ static retro_input_state_t        input_state_cb;
 static uint16_t fb[CORE_W * CORE_H];
 static unsigned frame_no;
 static double   phase;    /* audio phase accumulator (radians) */
-
-/* ------------------------------------------------------------------ */
-/* libretro core API                                                  */
-/* ------------------------------------------------------------------ */
 
 void retro_set_environment(retro_environment_t cb) { env_cb = cb; }
 void retro_set_video_refresh(retro_video_refresh_t cb) { video_cb = cb; }
@@ -55,8 +46,6 @@ unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 void retro_init(void)
 {
     enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
-    /* Accept RGB565; the shim also handles 0RGB1555/XRGB8888 if the core
-     * insists, but RGB565 is the fb0-native format. */
     if (env_cb)
         env_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt);
 
@@ -72,7 +61,7 @@ void retro_get_system_info(struct retro_system_info *info)
     memset(info, 0, sizeof(*info));
     info->library_name    = "sf2000 test core";
     info->library_version = "0.1";
-    info->valid_extensions = "";   /* not content-driven */
+    info->valid_extensions = "";
     info->need_fullpath   = false;
     info->block_extract   = false;
 }
@@ -104,11 +93,9 @@ void retro_run(void)
     if (input_poll_cb)
         input_poll_cb();
 
-    /* A pressed button shifts the palette so input is visibly wired. */
     bool btn = input_state_cb &&
                input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A);
 
-    /* Animated test pattern: moving white bar over a hue-shifting field. */
     uint32_t bar_x = (frame_no * 3) % CORE_W;
     for (unsigned y = 0; y < CORE_H; y++) {
         for (unsigned x = 0; x < CORE_W; x++) {
@@ -123,15 +110,14 @@ void retro_run(void)
             }
             uint32_t dx = (x >= bar_x) ? x - bar_x : x + CORE_W - bar_x;
             if (dx < 24)
-                px = 0xFFFF;   /* white bar */
+                px = 0xFFFF;
             fb[y * CORE_W + x] = px;
         }
     }
 
     if (video_cb)
-        video_cb(fb, CORE_W, CORE_H, CORE_W);   /* pitch in pixels */
+        video_cb(fb, CORE_W, CORE_H, CORE_W);
 
-    /* 440 Hz sine, mono duplicated to stereo, one frame's worth. */
     size_t frames = (size_t)(44100.0 / 60.0);
     static int16_t audio_buf[4096];
     for (size_t i = 0; i < frames; i++) {
@@ -148,34 +134,4 @@ void retro_run(void)
     frame_no++;
 }
 
-/* ------------------------------------------------------------------ */
-/* Test harness (called from main_sf2000.c when RUN_RETRO_TEST is 1)  */
-/* ------------------------------------------------------------------ */
-
-void retro_test_run(void)
-{
-    retro_shim_t *shim = NULL;
-
-    printf("[retro_test] init shim\n");
-    if (retro_shim_init(&shim) != 0) {
-        printf("[retro_test] retro_shim_init failed\n");
-        return;
-    }
-
-    retro_shim_install(shim);
-
-    retro_init();
-
-    if (!retro_load_game(NULL)) {
-        printf("[retro_test] retro_load_game failed\n");
-        retro_shim_deinit(shim);
-        return;
-    }
-
-    printf("[retro_test] running (A button shifts palette)\n");
-
-    while (1) {
-        retro_run();               /* core -> video_refresh + audio_batch */
-        retro_shim_present(shim);  /* blit + flip + vsync */
-    }
-}
+#endif /* !HAVE_FCEUMM */

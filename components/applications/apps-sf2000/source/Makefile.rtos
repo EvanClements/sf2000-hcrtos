@@ -33,6 +33,10 @@ ifeq ($(BR2_PACKAGE_PREBUILTS_FFPLAYER),y)
 	cflags-y += -DSUPPORT_FFPLAYER
 endif
 
+ifeq ($(BR2_PACKAGE_LIBRETRO_FCEUMM),y)
+	cflags-y += -DHAVE_FCEUMM
+endif
+
 all : $(target-y).bin FORCE
 
 main-y = main.o

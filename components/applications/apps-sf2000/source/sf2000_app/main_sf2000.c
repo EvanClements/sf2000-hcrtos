@@ -16,7 +16,7 @@
 #include "vidsink_test.h"
 #include "fb0_test.h"
 #include "avinput_test.h"
-#include "retro_test_core.h"
+#include "retro_main.h"
 
 /* Test selector -- at most one should be 1; all 0 restores normal
  * boot-video behavior. See the respective test sources /
@@ -26,11 +26,14 @@
  * panel-retiming DTS change (fb0_test's vsync-locked FPS loop should now
  * read ~66.7 fps, was ~49). The sf2000_input module still awaits its own
  * on-hardware round -- flip back to RUN_AVINPUT_TEST for that.
- * RUN_RETRO_TEST exercises the libretro shim + test core end-to-end. */
+ * RUN_RETRO_TEST exercises the libretro shim + test core; RUN_RETRO_FCEUMM
+ * runs a .nes ROM through the statically linked FCEUmm core. */
 #define RUN_VIDSINK_TEST 0
-#define RUN_FB0_TEST 1
+#define RUN_FB0_TEST 0
 #define RUN_AVINPUT_TEST 0
 #define RUN_RETRO_TEST 0
+#define RUN_RETRO_FCEUMM 1
+#define RETRO_ROM_PATH "/mnt/sda1/game.nes"
 
 
 static void exit_console(int signo)
@@ -192,7 +195,9 @@ void * main_sf2000(void *arg)
 #elif RUN_VIDSINK_TEST
     vidsink_test_run(); /* does not return */
 #elif RUN_RETRO_TEST
-    retro_test_run(); /* does not return */
+    retro_main_run(NULL); /* does not return (test core pattern) */
+#elif RUN_RETRO_FCEUMM
+    retro_main_run(RETRO_ROM_PATH); /* does not return (FCEUmm) */
 #else
     playVideo();
 #endif

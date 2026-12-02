@@ -1,0 +1,54 @@
+#
+# Makefile.rtos -- build libretro-fceumm as a static lib for hcrtos.
+# Runs in the build dir where this component's source/ has been rsynced
+# (i.e. FCEUmm's own src/ tree is the top level here, so paths have no
+# src/ prefix). Source list mirrors upstream Makefile.common
+# (STATIC_LINKING=0) with compat_strl.c dropped (newlib has strlcpy/strlcat).
+#
+AR     = $(TARGET_CROSS)ar
+CC     = $(TARGET_CROSS)gcc
+INSTALL = install
+
+# TARGET_CFLAGS already carries the staging include paths (dirent.h etc.),
+# -mips2 -msoft-float -EL -G0, and the hcrtos toolchain flags.
+CFLAGS += $(TARGET_CFLAGS) -w -D__HCRTOS__=1 \
+	-D__LIBRETRO__ -DPATH_MAX=1024 -DFCEU_VERSION_NUMERIC=9900 \
+	-DFRONTEND_SUPPORTS_RGB565 -DLSB_FIRST -DLOCAL_LE=1 \
+	-DINLINE=inline -DHAVE_ASPRINTF -DHAVE_NTSC_FILTER \
+	-I. -Iinput -Iboards -Intsc \
+	-Idrivers/libretro \
+	-Idrivers/libretro/libretro-common/include
+
+LC = drivers/libretro/libretro-common
+
+SOURCES := $(wildcard boards/*.c)
+SOURCES += $(wildcard input/*.c)
+SOURCES += ntsc/nes_ntsc.c
+SOURCES += drivers/libretro/libretro.c drivers/libretro/libretro_dipswitch.c
+SOURCES += cart.c cheat.c crc32.c fceu-endian.c fceu-memory.c fceu.c fds.c \
+	fds_apu.c file.c filter.c general.c input.c md5.c nsf.c palette.c ppu.c \
+	sound.c state.c video.c vsuni.c ines.c unif.c x6502.c
+SOURCES += $(LC)/compat/compat_posix_string.c $(LC)/compat/compat_snprintf.c \
+	$(LC)/compat/compat_strcasestr.c $(LC)/compat/compat_strl.c $(LC)/compat/fopen_utf8.c \
+	$(LC)/encodings/encoding_utf.c $(LC)/file/file_path.c $(LC)/file/file_path_io.c \
+	$(LC)/streams/file_stream.c $(LC)/streams/file_stream_transforms.c \
+	$(LC)/string/stdstring.c $(LC)/time/rtime.c $(LC)/vfs/vfs_implementation.c
+
+COBJS  = $(SOURCES:.c=.o)
+TARGET = libfceumm.a
+
+all: $(TARGET)
+
+$(TARGET): $(COBJS)
+	$(AR) rcs $@ $(COBJS)
+
+%.o: %.c
+	$(CC) -c -o $@ $< $(CFLAGS)
+
+install:
+	$(INSTALL) -D -m 777 $(TARGET) $(STAGING_DIR)/usr/lib/$(TARGET)
+
+clean:
+	rm -f $(COBJS) $(TARGET)
+
+.PHONY: all install clean
